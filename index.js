@@ -49,11 +49,18 @@ export function expandEnv(value) {
   return value
 }
 
+/** SHA-256 hex of the prompt; used for cache keys and log/audit hashes (never the raw prompt). */
 export function hashPrompt(prompt) {
   return crypto.createHash('sha256').update(String(prompt ?? '')).digest('hex')
 }
 
 /** Config resolution: options path → MODEL_ROUTER_CONFIG → local config → default. */
+/**
+ * Resolves the config file path. First match wins:
+ * options.configPath → MODEL_ROUTER_CONFIG → config.local.json → config.json.
+ * @param {string} [optionConfigPath] value of plugin option `configPath`.
+ * @returns {string} absolute or resolved path to read.
+ */
 export function resolveConfigPath(optionConfigPath) {
   if (typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
     return path.resolve(optionConfigPath.trim())
@@ -63,6 +70,11 @@ export function resolveConfigPath(optionConfigPath) {
 }
 
 /** Read + env-expand the resolved config file. Returns null on missing/invalid file. */
+/**
+ * Reads, JSON-parses and `{env:VAR}`-expands the config file.
+ * @param {string} [configPath] file to read.
+ * @returns {object|null} config object, or null if missing/invalid JSON.
+ */
 export function loadConfig(configPath = resolveConfigPath()) {
   try {
     return expandEnv(JSON.parse(fs.readFileSync(path.resolve(configPath), 'utf8')))
@@ -71,7 +83,34 @@ export function loadConfig(configPath = resolveConfigPath()) {
   }
 }
 
+/** Overlay supported plugin options without replacing unrelated config. */
+/**
+ * Overlays plugin options `baseUrl`, `path`, `timeoutMs` onto `config.classification`.
+ * These options apply only to Laya; fallback uses its own path and timeout settings.
+ * Only these keys are replaced; the rest of the config is untouched. Returns a new object.
+ * @param {object|null} config loaded config.
+ * @param {{baseUrl?: string, path?: string, timeoutMs?: number}} [options] Laya plugin options.
+ * @returns {object|null} config with overlay, or null when config is null.
+ */
+export function applyOptions(config, options = {}) {
+  if (!config) return config
+  const classification = { ...(config.classification || {}) }
+  if (typeof options?.baseUrl === 'string') classification.baseUrl = options.baseUrl
+  if (typeof options?.path === 'string') classification.path = options.path
+  if (typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)) {
+    classification.timeoutMs = options.timeoutMs
+  }
+  return { ...config, classification }
+}
+
 /** First category whose keyword list appears in the prompt, else null. */
+/**
+ * Returns the first category (in object key order) with a keyword found in the prompt.
+ * Case-insensitive substring match.
+ * @param {string} prompt delegation prompt.
+ * @param {Object<string, string[]>} rules `{category: [keywords]}`.
+ * @returns {string|null} category name or null.
+ */
 export function classifyByRules(prompt, rules) {
   if (!prompt || !rules || typeof rules !== 'object') return null
   const text = String(prompt).toLowerCase()
@@ -91,6 +130,12 @@ function parseRef(ref) {
   return { base, providerID: base.slice(0, slash), modelID: base.slice(slash + 1), variant }
 }
 
+/**
+ * Normalizes `ctx.model.list()` entries to `{providerID, modelID, variants[]}`.
+ * Drops entries without providerID/modelID.
+ * @param {Array<object>} registry raw registry entries.
+ * @returns {Array<{providerID: string, modelID: string, variants: string[]}>}
+ */
 export function normalizeRegistry(registry) {
   if (!Array.isArray(registry)) return []
   return registry
@@ -145,6 +190,16 @@ const memCache = new Map()
  * Chain: cache → Laya/light model → strong rules → weak rules → default.
  * Returns { ref, category, level, source, rejected[] } or null.
  * Config disabled/missing → null.
+ */
+/**
+ * Full decision chain for one delegation (see README "How it decides").
+ * @param {object} args
+ * @param {object} args.config loaded config (with options overlay).
+ * @param {string} args.prompt delegation prompt.
+ * @param {Array<object>} args.registry live model registry.
+ * @param {(prompt: string) => Promise<object|null>} [args.classify] Laya/light classifier; absent when provider != laya.
+ * @param {(msg: string) => void} [args.log] debug logger.
+ * @returns {Promise<{ref: string, category: string, level: string, levelOrigin: string, source: string, rejected: object[]}|null>}
  */
 export async function resolveDecision({ config, prompt, registry, classify, log }) {
   if (!config || config.enabled === false) return null
@@ -278,20 +333,30 @@ export async function resolveDecision({ config, prompt, registry, classify, log 
 // ── HTTP classifiers (Laya, then OpenAI-compatible light model) ────────────
 
 function authHeaders(auth, token) {
-  if (!auth || !auth.type || auth.type === 'none') return {}
-  if (auth.type === 'bearer') return { Authorization: `Bearer ${token}` }
-  if (auth.type === 'header') return { [auth.headerName || 'X-API-Key']: token }
-  return {}
+  if (!token) return {}
+  if (auth?.type === 'header') return { [auth.headerName || 'X-API-Key']: token }
+  return { Authorization: `Bearer ${token}` }
 }
 
-function resolveToken(auth) {
-  if (!auth || !auth.type || auth.type === 'none') return { ok: true, token: null }
+function resolveLayaToken(auth, optionToken) {
+  const direct = typeof optionToken === 'string' ? optionToken.trim() : ''
+  if (direct) return { ok: true, token: direct, source: 'options' }
+  if (!auth || !auth.type || auth.type === 'none') return { ok: true, token: null, source: 'none' }
   const name = auth.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
   const token = name && !name.includes('{env:') ? process.env[name] : ''
-  if (!token) {
-    return { ok: false, error: `auth=${auth.type} requires env ${name || '(tokenEnv missing)'}` }
-  }
-  return { ok: true, token }
+  if (!token) return { ok: false, token: null, source: 'none' }
+  return { ok: true, token, source: `env:${name}` }
+}
+
+function resolveFallbackToken(auth) {
+  if (auth?.type === 'none') return { ok: true, token: null, source: 'none' }
+  const directValue = auth?.token ?? auth?.value
+  const direct = typeof directValue === 'string' ? directValue.trim() : ''
+  if (direct) return { ok: true, token: direct, source: 'fallback-config' }
+  const name = auth?.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
+  const token = name && !name.includes('{env:') ? process.env[name] : ''
+  if (!token) return { ok: false, token: null, source: 'none' }
+  return { ok: true, token, source: `env:${name}` }
 }
 
 function parseJsonLoose(content) {
@@ -379,11 +444,16 @@ async function callLaya(config, prompt, token, log) {
   }
 }
 
-async function callFallback(config, prompt, token, log) {
+async function callFallback(config, prompt, log) {
   try {
     const f = config.classification?.fallback
     if (!f?.enabled) {
       log?.('fallback-model skip: disabled')
+      return null
+    }
+    const auth = resolveFallbackToken(f.auth)
+    if (!auth.ok) {
+      log?.('fallback skipped: no auth')
       return null
     }
     const base = String(f.baseUrl || '').trim()
@@ -400,7 +470,7 @@ async function callFallback(config, prompt, token, log) {
     log?.('fallback-model start')
     const res = await fetch(`${base.replace(/\/$/, '')}${f.path || '/v1/chat/completions'}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders(f.auth, token) },
+      headers: { 'Content-Type': 'application/json', ...authHeaders(f.auth, auth.token) },
       body: JSON.stringify({
         model: f.model,
         messages: [
@@ -439,6 +509,14 @@ async function callFallback(config, prompt, token, log) {
   }
 }
 
+/**
+ * Builds the async classifier used by resolveDecision: Laya, then the optional light model.
+ * Laya and fallback auth are resolved independently; the Laya token is never passed to fallback.
+ * @param {object} config loaded config (with options overlay).
+ * @param {string} [token] Laya token already resolved from options (overrides classification.auth).
+ * @param {(msg: string) => void} [log] debug logger.
+ * @returns {(prompt: string) => Promise<object|null>}
+ */
 export function makeClassifier(config, token, log) {
   if (config.classification?.provider !== 'laya') {
     return async () => {
@@ -446,17 +524,13 @@ export function makeClassifier(config, token, log) {
       return null
     }
   }
-  const auth = resolveToken(config.classification?.auth)
-  if (!auth.ok && token == null) {
-    return async () => {
-      log?.(`laya skip: ${auth.error}`)
-      return null
-    }
+  const layaAuth = resolveLayaToken(config.classification?.auth, token)
+  return async (prompt) => {
+    let result = null
+    if (layaAuth.ok) result = await callLaya(config, prompt, layaAuth.token, log)
+    else log?.('laya skip: no token')
+    return result || callFallback(config, prompt, log)
   }
-  const resolvedToken = token ?? auth.token
-  return async (prompt) =>
-    (await callLaya(config, prompt, resolvedToken, log)) ||
-    (await callFallback(config, prompt, resolvedToken, log))
 }
 
 // ── runtime logging ────────────────────────────────────────────────────────
@@ -512,7 +586,7 @@ function unknownRefs(config, registry) {
   return out
 }
 
-function debugSummary(configPath, config, registry) {
+function debugSummary(configPath, config, registry, tokenSource) {
   if (debugSummaryDone) return
   debugSummaryDone = true
   const cats = Object.entries(config.categories || {})
@@ -526,7 +600,7 @@ function debugSummary(configPath, config, registry) {
     configPath,
     config,
     `loaded: config=${path.resolve(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
-      `audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
+      `token=${tokenSource || 'none'} audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
   )
 }
 
@@ -574,6 +648,12 @@ function pickPrompt(input) {
   return ''
 }
 
+/**
+ * Reads the live model registry from `ctx.model.list()`, accepting promise or Effect-like results.
+ * Fail-open: returns [] on any error.
+ * @param {object} ctx plugin context.
+ * @returns {Promise<Array<object>>}
+ */
 export async function fetchRegistry(ctx) {
   try {
     if (!ctx?.model?.list) return []
@@ -596,17 +676,16 @@ async function routeHook(ctx, hook) {
     if (typeof input.model === 'string' && input.model.trim()) return
 
     const configPath = resolveConfigPath(ctx.options?.configPath)
-    const config = loadConfig(configPath)
+    const config = applyOptions(loadConfig(configPath), ctx.options)
     if (!config || config.enabled === false) return
 
     const debug = debugOn(config)
     const dryRun = dryRunOn(config)
     const registry = await fetchRegistry(ctx)
-    if (debug) debugSummary(configPath, config, registry)
-
     const layaEnabled = config.classification?.provider === 'laya'
-    const auth = resolveToken(config.classification?.auth)
-    if (layaEnabled && !auth.ok && debug) debugLog(configPath, config, `inactive: ${auth.error}`)
+    const auth = resolveLayaToken(config.classification?.auth, ctx.options?.token)
+    if (debug) debugSummary(configPath, config, registry, auth.source)
+    if (layaEnabled && !auth.ok && debug) debugLog(configPath, config, 'inactive: no token')
 
     const prompt = pickPrompt(input)
     const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
@@ -614,7 +693,7 @@ async function routeHook(ctx, hook) {
       config,
       prompt,
       registry,
-      classify: layaEnabled && auth.ok ? makeClassifier(config, auth.token, log) : undefined,
+      classify: layaEnabled ? makeClassifier(config, auth.token, log) : undefined,
       log,
     })
     const latencyMs = Date.now() - started
@@ -632,6 +711,13 @@ async function routeHook(ctx, hook) {
   }
 }
 
+/**
+ * Plugin entry: registers the `execute.before` hook that routes `subagent`/`task` delegations.
+ * Reads `ctx.options` (`configPath`, `baseUrl`, `path`, `timeoutMs`, `token`).
+ * `baseUrl`, `path`, and `timeoutMs` apply only to Laya, never to fallback.
+ * @param {object} ctx OpenCode plugin context.
+ * @returns {Effect} effect registering the hook.
+ */
 export const ModelRouterPlugin = (ctx) =>
   Effect.gen(function* () {
     yield* ctx.tool.hook('execute.before', (hook) =>

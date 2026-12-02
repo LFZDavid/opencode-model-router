@@ -202,6 +202,197 @@ await testAsync('ModelRouterPlugin: options.configPath has highest precedence', 
   }
 })
 
+await testAsync('ModelRouterPlugin: options.token is used as Bearer auth', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-token-option-'))
+  const configFile = path.join(dir, 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_TOKEN' },
+    },
+  })))
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return {
+      ok: true,
+      json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }),
+    }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: 'ready-to-use-token' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'choose a code model' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(authorization, 'Bearer ready-to-use-token')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: fallback does not inherit options.token', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-fallback-auth-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-isolated.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_TOKEN' },
+      fallback: {
+        enabled: true, baseUrl: 'https://fallback-isolated.test', model: 'small',
+        auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_FALLBACK_TOKEN' },
+      },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  delete process.env.ROUTER_TEST_MISSING_TOKEN
+  delete process.env.ROUTER_TEST_MISSING_FALLBACK_TOKEN
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, authorization: options.headers.Authorization })
+    return { ok: false, status: 503, json: async () => ({}) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: 'laya-only-token' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'please OCR this screenshot' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'g/flash')
+    assert.equal(requests.length, 1, 'fallback must not be called without fallback auth')
+    assert.match(requests[0].url, /^https:\/\/laya-isolated\.test/)
+    assert.equal(requests[0].authorization, 'Bearer laya-only-token')
+    assert.equal(requests.some((request) => request.url.startsWith('https://fallback-isolated.test')), false)
+    assert.match(fs.readFileSync(debugPath, 'utf8'), /fallback skipped: no auth/)
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: fallback auth none sends no Authorization header', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-fallback-none-'))
+  const configFile = path.join(dir, 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-none.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_TOKEN' },
+      fallback: {
+        enabled: true, baseUrl: 'https://fallback-none.test', model: 'small',
+        auth: { type: 'none' },
+      },
+    },
+  })))
+  const originalFetch = globalThis.fetch
+  let fallbackCalls = 0
+  let fallbackAuthorization = 'unset'
+  globalThis.fetch = async (url, options) => {
+    if (url.startsWith('https://laya-none.test')) {
+      return { ok: false, status: 503, json: async () => ({}) }
+    }
+    fallbackCalls++
+    fallbackAuthorization = options.headers.Authorization
+    return {
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '{"category":"code","level":"economy"}' } }] }),
+    }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: 'laya-only-token' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'choose a model for this unmatched request' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(fallbackCalls, 1)
+    assert.equal(fallbackAuthorization, undefined)
+    assert.equal(input.model, 'p/haiku')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: options.baseUrl overrides file config', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-url-option-'))
+  const configFile = path.join(dir, 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: { provider: 'laya', baseUrl: 'https://file.test', cacheTtlMs: 0 },
+  })))
+  const originalFetch = globalThis.fetch
+  let calledUrl
+  globalThis.fetch = async (url) => {
+    calledUrl = url
+    return {
+      ok: true,
+      json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }),
+    }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, baseUrl: 'https://option.test', token: 'secret' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'route this' } })
+    assert.equal(calledUrl, 'https://option.test/v1/systemone')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: missing token disables Laya and applies rules', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-missing-token-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_TOKEN' },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  delete process.env.ROUTER_TEST_MISSING_TOKEN
+  const originalFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = async () => { fetchCalls++; throw new Error('must not fetch') }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'please OCR this screenshot' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'g/flash')
+    assert.equal(fetchCalls, 0)
+    assert.match(fs.readFileSync(debugPath, 'utf8'), /inactive: no token/)
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 9. fetchRegistry: ctx.model.list returns Effect-like (non-thenable) → data extracted
 await testAsync('fetchRegistry: Effect-like list → registry entries', async () => {
   const entries = [{ providerID: 'p', id: 'sonnet' }, { providerID: 'p', id: 'haiku' }]

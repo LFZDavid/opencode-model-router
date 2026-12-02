@@ -1,0 +1,191 @@
+# Configuration reference
+
+Full reference for every key read by `index.js`. Each key lists its type, default, effect and an example.
+
+## File resolution
+
+First match wins:
+
+1. `options.configPath` (plugin option in `opencode.json`)
+2. `MODEL_ROUTER_CONFIG` (env var, absolute or relative path)
+3. `config.local.json` next to `index.js` (git-ignored)
+4. `config.json` next to `index.js` (generic example)
+
+Plugin options that also override file keys (applied after loading, see [TOKEN.md](TOKEN.md)):
+
+| Option | Overrides |
+|--------|-----------|
+| `options.baseUrl` | `classification.baseUrl` |
+| `options.path` | `classification.path` |
+| `options.timeoutMs` | `classification.timeoutMs` |
+| `options.token` | token used for `classification.auth` (see precedence below) |
+
+Only the listed keys are replaced; the rest of the file stays in effect.
+
+## Expansion rules
+
+- `{env:VAR}` — expanded by the plugin from `process.env` in every string of the file. Unset variables stay literal (`{env:VAR}`), which disables the matching ref or auth.
+- `{file:~/...}` — resolved by OpenCode **before** `options` reach the plugin. Only valid in `opencode.json` plugin options, not in the router config file.
+- `~` is **not** expanded by the plugin. Use `{file:~/...}` in `opencode.json` or an absolute path.
+- Relative paths (`audit.path`, `debug.path`) resolve from the directory containing the config file in use, not from the cwd.
+
+## Top-level keys
+
+### `enabled`
+- Type: boolean. Default: `true` (any value other than `false` keeps routing on).
+- Effect: `false` disables the plugin: no decision, no `input.model` change, no audit or debug write.
+- Example: `"enabled": true`
+
+### `defaultCategory`
+- Type: string. Default: `"default"`.
+- Effect: category used when no rule/classifier matches, and as fallback when the chosen category has no valid candidate. Its `balanced` list is tried first.
+- Example: `"defaultCategory": "default"`
+
+### `categories`
+- Type: object `{ [category]: { [level]: string[] } }`. Required for any routing. Missing → nothing routed.
+- Levels: `economy`, `balanced`, `premium`. Missing level → `balanced` is used, then the first defined level.
+- Ref format: `provider/model` or `provider/model#variant`.
+  - `provider` / `model` must match a registry entry (`ctx.model.list()`); otherwise the candidate is rejected (`not in registry`).
+  - `#variant` must exist in that model's variant list; otherwise rejected (`variant X absent`). The next candidate is tried.
+  - Refs may use `{env:VAR}`; malformed refs (no `/`) are rejected (`malformed ref`).
+- Example:
+  ```json
+  "categories": {
+    "code": { "economy": ["p/haiku"], "balanced": ["p/sonnet#high"], "premium": ["p/opus#high"] },
+    "default": { "balanced": ["p/haiku"] }
+  }
+  ```
+
+### `rules.strong` / `rules.weak`
+- Type: `{ [category]: string[] }`. Default: none (no rule matching).
+- Effect: first category whose keyword appears in the prompt (case-insensitive substring) wins. Object key order defines priority. `strong` is checked before `weak`; both only after Laya.
+- Non-array values are ignored.
+- Example:
+  ```json
+  "rules": {
+    "strong": { "vision": ["screenshot", "ocr"], "code": ["implement", "refactor"] },
+    "weak": { "code": ["bug"], "default": ["summarize"] }
+  }
+  ```
+
+## `classification`
+
+Laya classifier and optional light model. Missing `classification` → no network call; rules and default apply.
+
+### `classification.provider`
+- Type: string. Default: none (absent → Laya not called). Only `"laya"` enables Laya and the fallback classifier; any other value skips both.
+- Example: `"provider": "laya"`
+
+### `classification.baseUrl`
+- Type: string. Default: none; empty → Laya skipped (`laya skip: no baseUrl`).
+- Effect: origin of the Laya endpoint. Trailing `/` stripped. Overridden by `options.baseUrl`.
+- Example: `"baseUrl": "https://laya.example.com"`
+
+### `classification.path`
+- Type: string. Default: `"/v1/systemone"`.
+- Effect: appended to `baseUrl`. Overridden by `options.path`.
+- Example: `"path": "/v1/systemone"`
+
+### `classification.timeoutMs`
+- Type: number (ms). Default: `2500` in code (`config.json` ships `3500`).
+- Effect: `AbortSignal.timeout` on the Laya request. Overridden by `options.timeoutMs` (only when a finite number).
+- Example: `"timeoutMs": 3500`
+
+### `classification.minConfidence`
+- Type: number 0–1. Default: `0.65`.
+- Effect: Laya category answer (q1) accepted only if `answer_confidence` (else `confidence`) ≥ this value and the choice is a known category.
+- Example: `"minConfidence": 0.65`
+
+### `classification.levelMinConfidence`
+- Type: number 0–1. Default: `0.5`.
+- Effect: Laya level answer (q2) applied only if its confidence ≥ this value and its choice is `economy|balanced|premium`; otherwise level = `balanced`.
+- Example: `"levelMinConfidence": 0.5`
+
+### `classification.cacheTtlMs`
+- Type: number (ms). Default: `300000` (5 min). `0` disables reuse.
+- Effect: in-memory cache keyed by prompt + full config JSON. Process-local, lost on restart.
+- Example: `"cacheTtlMs": 300000`
+
+### `classification.auth`
+Authentication for Laya (and the fallback classifier, see below).
+
+| Key | Type | Default | Effect |
+|-----|------|---------|--------|
+| `type` | `none` \| `bearer` \| `header` | `none` | `header` sends `headerName: token`; any other type with a token sends `Authorization: Bearer <token>` |
+| `tokenEnv` | string | none | env var name holding the token (may be `{env:...}`). Used when `options.token` is absent |
+| `headerName` | string | `X-API-Key` | header name when `type` is `header` |
+
+Behaviour:
+- Token precedence: `options.token` → env named by `tokenEnv` → none.
+- `type: "none"` with no token → no auth header, Laya still runs.
+- Token required (`type` ≠ `none`) but absent → Laya disabled, debug line `inactive: no token`, rules/default apply.
+
+```json
+"auth": { "type": "header", "tokenEnv": "LAYA_API_KEY", "headerName": "X-API-Key" }
+```
+
+### `classification.fallback`
+OpenAI-compatible light classifier. Runs **only** when `provider` is `laya` and Laya returned a miss/error.
+
+| Key | Type | Default | Effect |
+|-----|------|---------|--------|
+| `enabled` | boolean | `false` | must be `true` to call |
+| `baseUrl` | string | none | origin; required |
+| `path` | string | `/v1/chat/completions` | appended to `baseUrl` |
+| `model` | string | none | required model id sent in the body |
+| `timeoutMs` | number | `1500` | request timeout |
+| `maxTokens` | number | `60` | `max_tokens` |
+| `temperature` | number | `0` | `temperature` |
+| `auth` | object | none | same shape as `classification.auth`; **the token is the one resolved from `classification.auth`** (see note) |
+
+Example:
+```json
+"fallback": {
+  "enabled": true, "baseUrl": "https://api.example.com", "path": "/v1/chat/completions",
+  "model": "small-classifier", "timeoutMs": 1500, "maxTokens": 60, "temperature": 0
+}
+```
+
+> ⚠️ Note: `fallback.auth` does not resolve its own token. It reuses the token from `classification.auth`/`options.token`. Do not send the Laya token to a third-party endpoint.
+
+## `audit`
+
+| Key | Type | Default | Effect |
+|-----|------|---------|--------|
+| `enabled` | boolean | `true` when object present | `false` disables JSONL writes |
+| `path` | string | none (no log without it) | JSONL file, one line per routed delegation |
+
+Each line: `timestamp`, `promptHash` (sha256, no raw prompt), `category`, `level`, `source`, `ref`, `latencyMs`.
+
+```json
+"audit": { "enabled": true, "path": "audit.jsonl" }
+```
+
+## `debug`
+
+| Key | Type | Default | Effect |
+|-----|------|---------|--------|
+| `enabled` | boolean | `false` | writes `debug.log` lines. Env `MODEL_ROUTER_DEBUG=1` or `true` forces on |
+| `verbose` | boolean | `false` | adds first 200 chars of the prompt to each decision line |
+| `dryRun` | boolean | `false` | logs decisions but does not set `input.model`. Env `MODEL_ROUTER_DRY_RUN=1|true` forces on |
+| `path` | string | none | debug log file (no log without it) |
+
+Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|env:NAME|none>` and `unknown=[...]` (refs absent from the registry, max 10 listed).
+
+```json
+"debug": { "enabled": true, "verbose": false, "dryRun": false, "path": "debug.log" }
+```
+
+## Minimal working example
+
+```json
+{
+  "enabled": true,
+  "defaultCategory": "default",
+  "categories": {
+    "default": { "balanced": ["your-provider/general-model#medium"] }
+  },
+  "rules": { "strong": {}, "weak": {} },
+  "classification": { "provider": "laya", "baseUrl": "https://laya.example.com", "auth": { "type": "none" } }
+}
+```
