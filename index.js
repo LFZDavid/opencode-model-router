@@ -1,0 +1,632 @@
+// opencode-model-router — V2 plugin: picks a model for `subagent`/`task`
+// delegations from the prompt. Cache → Laya → light model → strong rules →
+// weak rules → default. Fail-open: nothing here may ever block a delegation.
+//
+// Zero runtime deps: `effect` / `@opencode-ai/plugin` are optional imports
+// (OpenCode provides them at runtime; the shims keep pure functions testable
+// with plain `node`).
+
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const DEFAULT_CONFIG_PATH = path.join(MODULE_DIR, 'config.json')
+const TARGET_TOOLS = new Set(['subagent', 'task'])
+const LEVELS = ['economy', 'balanced', 'premium']
+
+let define = (plugin) => plugin
+let Effect = {
+  gen: (fn) => fn(),
+  sync: (fn) => fn(),
+  promise: (fn) => fn(),
+  runPromise: async (e) => (typeof e === 'function' ? e() : e),
+}
+try {
+  const mod = await import('@opencode-ai/plugin/v2/effect')
+  if (typeof mod?.define === 'function') define = mod.define
+} catch { /* outside OpenCode runtime: shim */ }
+try {
+  const mod = await import('effect')
+  if (mod?.Effect) Effect = mod.Effect
+} catch { /* outside OpenCode runtime: shim */ }
+
+// ── pure helpers ───────────────────────────────────────────────────────────
+
+const ENV_RE = /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g
+
+/** Recursively expand `{env:VAR}` from process.env (unset vars left as-is). */
+export function expandEnv(value) {
+  if (typeof value === 'string') return value.replace(ENV_RE, (m, name) => process.env[name] ?? m)
+  if (Array.isArray(value)) return value.map(expandEnv)
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = expandEnv(v)
+    return out
+  }
+  return value
+}
+
+export function hashPrompt(prompt) {
+  return crypto.createHash('sha256').update(String(prompt ?? '')).digest('hex')
+}
+
+/** Read + env-expand config.json. Returns null on missing/invalid file. */
+export function loadConfig(configPath = process.env.MODEL_ROUTER_CONFIG || DEFAULT_CONFIG_PATH) {
+  try {
+    return expandEnv(JSON.parse(fs.readFileSync(configPath, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
+/** First category whose keyword list appears in the prompt, else null. */
+export function classifyByRules(prompt, rules) {
+  if (!prompt || !rules || typeof rules !== 'object') return null
+  const text = String(prompt).toLowerCase()
+  for (const [category, keywords] of Object.entries(rules)) {
+    if (!Array.isArray(keywords)) continue
+    if (keywords.some((k) => k && text.includes(String(k).toLowerCase()))) return category
+  }
+  return null
+}
+
+function parseRef(ref) {
+  const hash = ref.indexOf('#')
+  const base = hash >= 0 ? ref.slice(0, hash) : ref
+  const variant = hash >= 0 ? ref.slice(hash + 1) : ''
+  const slash = base.indexOf('/')
+  if (slash <= 0 || slash === base.length - 1) return null
+  return { base, providerID: base.slice(0, slash), modelID: base.slice(slash + 1), variant }
+}
+
+export function normalizeRegistry(registry) {
+  if (!Array.isArray(registry)) return []
+  return registry
+    .map((m) => ({
+      providerID: m?.providerID,
+      modelID: m?.modelID ?? m?.id,
+      variants: (Array.isArray(m?.variants) ? m.variants : [])
+        .map((v) => (typeof v === 'string' ? v : v?.id))
+        .filter(Boolean),
+    }))
+    .filter((m) => m.providerID && m.modelID)
+}
+
+/**
+ * First valid ref in `categories[category][level]` (balanced if level missing).
+ * Validation: model present in registry, explicit variant present in its
+ * variants[]. A missing variant rejects the candidate and moves on.
+ * Returns { ref|null, rejected[] }; null when category/level list is absent.
+ */
+export function pickCandidate(category, level, categories, registry) {
+  const levels = categories?.[category]
+  if (!levels || typeof levels !== 'object') return null
+  const list = levels[level] ?? levels.balanced ?? levels[Object.keys(levels)[0]]
+  if (!Array.isArray(list)) return null
+  const reg = normalizeRegistry(registry)
+  const rejected = []
+  for (const raw of list) {
+    const ref = expandEnv(String(raw ?? ''))
+    const parsed = parseRef(ref)
+    if (!parsed) {
+      rejected.push({ ref, reason: 'malformed ref' })
+      continue
+    }
+    const model = reg.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID)
+    if (!model) {
+      rejected.push({ ref, reason: 'not in registry' })
+      continue
+    }
+    if (parsed.variant && !model.variants.includes(parsed.variant)) {
+      rejected.push({ ref, reason: `variant ${parsed.variant} absent (dispo: ${model.variants.join(', ') || 'aucune'})` })
+      continue
+    }
+    return { ref, rejected }
+  }
+  return { ref: null, rejected }
+}
+
+const memCache = new Map()
+
+/**
+ * Resolve a routing decision for a prompt.
+ * Chain: cache → Laya/light model → strong rules → weak rules → default.
+ * Returns { ref, category, level, source, rejected[] } or null.
+ * Config disabled/missing → null.
+ */
+export async function resolveDecision({ config, prompt, registry, classify, log }) {
+  if (!config || config.enabled === false) return null
+  const key = hashPrompt(`${prompt ?? ''}\u0000${JSON.stringify(config)}`)
+  const ttl = Number(config.classification?.cacheTtlMs ?? 300000)
+  const hit = memCache.get(key)
+  if (hit && Date.now() - hit.at < ttl) {
+    log?.('cache hit')
+    return hit.decision
+  }
+
+  const categories = config.categories || {}
+  const rules = config.rules || {}
+  let category = null
+  let level = 'balanced'
+  let levelOrigin = 'default'
+  let source = null
+  let rejected = []
+  let provisional = null
+
+  if (config.classification?.provider === 'laya' && typeof classify === 'function') {
+    const t0 = Date.now()
+    try {
+      const res = await classify(prompt)
+      if (res?.category) {
+        category = res.category
+        level = res.level || 'balanced'
+        levelOrigin = res.levelOrigin || 'default'
+        source = res.source || 'laya'
+        if (Array.isArray(res.rejected)) rejected = res.rejected
+        log?.(`${source} ${Date.now() - t0}ms -> cat=${category}/${level}`)
+      } else {
+        log?.(`laya ${Date.now() - t0}ms -> miss`)
+      }
+    } catch (err) {
+      log?.(`laya ${Date.now() - t0}ms -> error: ${err?.message || err}`)
+    }
+  } else {
+    log?.(config.classification?.provider === 'laya'
+      ? 'laya skip: unavailable'
+      : 'laya skip: provider != laya')
+  }
+
+  if (!category) {
+    const strong = classifyByRules(prompt, rules.strong)
+    if (strong) {
+      const probe = pickCandidate(strong, 'balanced', categories, registry)
+      if (probe?.ref) {
+        category = strong
+        source = 'rules-strong'
+        log?.(`rules-strong hit=${strong} ref=${probe.ref}`)
+      } else {
+        provisional = strong
+        if (probe?.rejected?.length) rejected = rejected.concat(probe.rejected)
+        log?.(`rules-strong hit=${strong} unusable: ${(probe?.rejected || []).map((r) => `${r.ref} (${r.reason})`).join('; ') || 'no candidate'}`)
+      }
+    } else {
+      log?.('rules-strong miss')
+    }
+  }
+
+  if (!category) {
+    const weak = classifyByRules(prompt, rules.weak)
+    if (weak) {
+      category = weak
+      source = 'rules-weak'
+      log?.(`rules-weak hit=${weak}`)
+    } else {
+      log?.('rules-weak miss')
+    }
+  }
+
+  if (!category && provisional) {
+    category = provisional
+    source = 'rules-strong'
+    log?.(`rules-strong restore cat=${category}`)
+  }
+
+  const defaultCategory = config.defaultCategory || 'default'
+  if (!category || !categories[category]) {
+    category = defaultCategory
+    level = 'balanced'
+    levelOrigin = 'default'
+    source = 'default'
+    log?.(`default cat=${category} (no usable category)`)
+  }
+
+  const hasCandidates = (list) => Array.isArray(list) && list.length > 0
+  const selectedHasCandidates = hasCandidates(categories[category]?.[level])
+  let picked = selectedHasCandidates
+    ? pickCandidate(category, level, categories, registry)
+    : null
+  if (picked?.rejected?.length) rejected = rejected.concat(picked.rejected)
+
+  if (!picked?.ref && level !== 'balanced' && hasCandidates(categories[category]?.balanced)) {
+    const balanced = pickCandidate(category, 'balanced', categories, registry)
+    if (balanced?.rejected?.length) rejected = rejected.concat(balanced.rejected)
+    if (balanced?.ref) {
+      picked = balanced
+      level = 'balanced'
+      levelOrigin = 'default'
+      log?.(`default level=balanced cat=${category}`)
+    }
+  }
+
+  if (
+    (!picked || !picked.ref) &&
+    category !== defaultCategory &&
+    hasCandidates(categories[defaultCategory]?.balanced)
+  ) {
+    const fb = pickCandidate(defaultCategory, 'balanced', categories, registry)
+    if (fb) {
+      if (fb.rejected?.length) rejected = rejected.concat(fb.rejected)
+      if (fb.ref) {
+        picked = fb
+        category = defaultCategory
+        level = 'balanced'
+        levelOrigin = 'default'
+        source = 'fallback'
+        log?.(`default fallback cat=${category}`)
+      }
+    }
+  }
+
+  if (!picked?.ref) return null
+  const decision = { ref: picked.ref, category, level, levelOrigin, source, rejected }
+  memCache.set(key, { at: Date.now(), decision })
+  return decision
+}
+
+// ── HTTP classifiers (Laya, then OpenAI-compatible light model) ────────────
+
+function authHeaders(auth, token) {
+  if (!auth || !auth.type || auth.type === 'none') return {}
+  if (auth.type === 'bearer') return { Authorization: `Bearer ${token}` }
+  if (auth.type === 'header') return { [auth.headerName || 'X-API-Key']: token }
+  return {}
+}
+
+function resolveToken(auth) {
+  if (!auth || !auth.type || auth.type === 'none') return { ok: true, token: null }
+  const name = auth.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
+  const token = name && !name.includes('{env:') ? process.env[name] : ''
+  if (!token) {
+    return { ok: false, error: `auth=${auth.type} requires env ${name || '(tokenEnv missing)'}` }
+  }
+  return { ok: true, token }
+}
+
+function parseJsonLoose(content) {
+  if (typeof content !== 'string') return null
+  const cleaned = content.replace(/```(?:json)?/gi, '').trim()
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1))
+  } catch {
+    return null
+  }
+}
+
+async function callLaya(config, prompt, token, log) {
+  try {
+    const c = config.classification || {}
+    if ((c.provider || 'laya') !== 'laya') {
+      log?.('laya skip: provider != laya')
+      return null
+    }
+    const base = String(c.baseUrl || '').trim()
+    if (!base) {
+      log?.('laya skip: no baseUrl')
+      return null
+    }
+    const cats = Object.keys(config.categories || {})
+    if (!cats.length) {
+      log?.('laya skip: no categories')
+      return null
+    }
+    const body = {
+      state: {
+        user_request: String(prompt ?? '').slice(0, 1024),
+        request_type: 'other',
+        has_external_tool: false,
+        needs_facts: false,
+        is_conversation: false,
+      },
+      questions: {
+        q1: {
+          type: 'choice',
+          instructions: `Réponds avec une seule catégorie parmi : ${cats.join(', ')}.`,
+          criteria: cats,
+        },
+        q2: {
+          type: 'choice',
+          instructions: 'Choisis un niveau de qualité/coût : economy, balanced ou premium.',
+          criteria: { economy: null, balanced: null, premium: null },
+        },
+      },
+    }
+    const t0 = Date.now()
+    log?.('laya start')
+    const res = await fetch(`${base.replace(/\/$/, '')}${c.path || '/v1/systemone'}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders(c.auth, token) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Number(c.timeoutMs ?? 2500)),
+    })
+    if (!res.ok) {
+      log?.(`laya ${Date.now() - t0}ms miss http=${res.status}`)
+      return null
+    }
+    const json = await res.json()
+    const q1 = json?.answers?.q1 || {}
+    const choice = typeof q1.choice === 'string' ? q1.choice : q1.score != null ? String(q1.score) : ''
+    const confidence = Number(q1.answer_confidence ?? q1.confidence ?? 0)
+    if (!cats.includes(choice) || confidence < Number(c.minConfidence ?? 0.65)) {
+      log?.(`laya ${Date.now() - t0}ms miss choice=${choice || 'none'} conf=${confidence}`)
+      return null
+    }
+    const q2 = json?.answers?.q2 || {}
+    const levelChoice = typeof q2.choice === 'string' ? q2.choice : ''
+    const levelConfidence = Number(q2.answer_confidence ?? 0)
+    const levelAccepted = LEVELS.includes(levelChoice) && levelConfidence >= Number(c.levelMinConfidence ?? 0.5)
+    const level = levelAccepted ? levelChoice : 'balanced'
+    const levelOrigin = levelAccepted ? `laya:${levelConfidence.toFixed(2)}` : 'default'
+    log?.(`laya ${Date.now() - t0}ms hit cat=${choice} conf=${confidence}`)
+    return { category: choice, level, levelOrigin, source: 'laya' }
+  } catch (err) {
+    log?.(`laya error: ${err?.message || err}`)
+    return null
+  }
+}
+
+async function callFallback(config, prompt, token, log) {
+  try {
+    const f = config.classification?.fallback
+    if (!f?.enabled) {
+      log?.('fallback-model skip: disabled')
+      return null
+    }
+    const base = String(f.baseUrl || '').trim()
+    if (!base || !f.model) {
+      log?.('fallback-model skip: no baseUrl or no model')
+      return null
+    }
+    const cats = Object.keys(config.categories || {})
+    if (!cats.length) {
+      log?.('fallback-model skip: no categories')
+      return null
+    }
+    const t0 = Date.now()
+    log?.('fallback-model start')
+    const res = await fetch(`${base.replace(/\/$/, '')}${f.path || '/v1/chat/completions'}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders(f.auth, token) },
+      body: JSON.stringify({
+        model: f.model,
+        messages: [
+          {
+            role: 'system',
+            content:
+              `Classify the delegation request. Reply ONLY with JSON ` +
+              `{"category":"<one of ${cats.join(', ')}>"}` +
+              `, optionally with "level":"economy|balanced|premium".`,
+          },
+          { role: 'user', content: String(prompt ?? '').slice(0, 2000) },
+        ],
+        max_tokens: Number(f.maxTokens ?? 60),
+        temperature: Number(f.temperature ?? 0),
+        response_format: { type: 'json_object' },
+      }),
+      signal: AbortSignal.timeout(Number(f.timeoutMs ?? 1500)),
+    })
+    if (!res.ok) {
+      log?.(`fallback-model ${Date.now() - t0}ms miss http=${res.status}`)
+      return null
+    }
+    const json = await res.json()
+    const parsed = parseJsonLoose(json?.choices?.[0]?.message?.content)
+    if (!parsed || !cats.includes(parsed.category)) {
+      log?.(`fallback-model ${Date.now() - t0}ms miss invalid json or category`)
+      return null
+    }
+    let level = parsed.level
+    if (!LEVELS.includes(level) || !config.categories[parsed.category]?.[level]) level = 'balanced'
+    log?.(`fallback-model ${Date.now() - t0}ms hit cat=${parsed.category}/${level}`)
+    return { category: parsed.category, level, source: 'fallback-model' }
+  } catch (err) {
+    log?.(`fallback-model error: ${err?.message || err}`)
+    return null
+  }
+}
+
+export function makeClassifier(config, token, log) {
+  if (config.classification?.provider !== 'laya') {
+    return async () => {
+      log?.('laya skip: provider != laya')
+      return null
+    }
+  }
+  const auth = resolveToken(config.classification?.auth)
+  if (!auth.ok && token == null) {
+    return async () => {
+      log?.(`laya skip: ${auth.error}`)
+      return null
+    }
+  }
+  const resolvedToken = token ?? auth.token
+  return async (prompt) =>
+    (await callLaya(config, prompt, resolvedToken, log)) ||
+    (await callFallback(config, prompt, resolvedToken, log))
+}
+
+// ── runtime logging ────────────────────────────────────────────────────────
+
+function isTruthyEnv(name) {
+  const v = process.env[name]
+  return v === '1' || v === 'true'
+}
+
+function debugOn(config) {
+  return isTruthyEnv('MODEL_ROUTER_DEBUG') || config.debug?.enabled === true
+}
+
+function dryRunOn(config) {
+  return isTruthyEnv('MODEL_ROUTER_DRY_RUN') || config.debug?.dryRun === true
+}
+
+function appendLine(file, line) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.appendFileSync(file, line + '\n')
+  } catch { /* fail-open: logging never blocks */ }
+}
+
+function resolveFrom(configPath, p) {
+  return path.isAbsolute(p) ? p : path.resolve(path.dirname(configPath), p)
+}
+
+let debugSummaryDone = false
+
+function debugLog(configPath, config, msg) {
+  if (!config.debug?.path) return
+  appendLine(resolveFrom(configPath, config.debug.path), `[${new Date().toISOString()}] ${msg}`)
+}
+
+/** Config model refs absent from registry. Null when registry unavailable. */
+function unknownRefs(config, registry) {
+  const reg = normalizeRegistry(registry)
+  if (!reg.length) return null
+  const out = []
+  for (const levels of Object.values(config.categories || {})) {
+    for (const list of Object.values(levels || {})) {
+      if (!Array.isArray(list)) continue
+      for (const raw of list) {
+        const parsed = parseRef(expandEnv(String(raw ?? '')))
+        if (!parsed) continue
+        const ref = `${parsed.providerID}/${parsed.modelID}`
+        if (out.includes(ref)) continue
+        if (!reg.some((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID)) out.push(ref)
+      }
+    }
+  }
+  return out
+}
+
+function debugSummary(configPath, config, registry) {
+  if (debugSummaryDone) return
+  debugSummaryDone = true
+  const cats = Object.entries(config.categories || {})
+    .map(([c, lv]) => `${c}:${Object.keys(lv || {}).join('/')}`)
+    .join(', ')
+  const unknown = unknownRefs(config, registry)
+  const unknownPart = unknown === null
+    ? ''
+    : ` unknown=[${unknown.slice(0, 10).join(', ')}${unknown.length > 10 ? ` +${unknown.length - 10}` : ''}]`
+  debugLog(
+    configPath,
+    config,
+    `loaded: enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
+      `audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
+  )
+}
+
+function auditDecision(configPath, config, { prompt, decision, latencyMs }) {
+  if (config.audit?.enabled === false || !config.audit?.path) return
+  appendLine(
+    resolveFrom(configPath, config.audit.path),
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      promptHash: hashPrompt(prompt),
+      category: decision.category,
+      level: decision.level,
+      source: decision.source,
+      ref: decision.ref,
+      latencyMs,
+    }),
+  )
+}
+
+function debugLine(configPath, config, hook, prompt, decision, latencyMs, dryRun) {
+  const parts = [
+    `tool=${hook.tool}`,
+    `hash=${hashPrompt(prompt)}`,
+    `-> ${decision.ref}`,
+    `cat=${decision.category}/${decision.level}`,
+    `level=${decision.levelOrigin || 'default'}`,
+    `source=${decision.source}`,
+    `${latencyMs}ms`,
+  ]
+  if (dryRun) parts.push('dry-run')
+  if (decision.rejected?.length) {
+    parts.push(`rejected=[${decision.rejected.map((r) => `${r.ref} (${r.reason})`).join('; ')}]`)
+  }
+  if (config.debug?.verbose) parts.push(`prompt="${String(prompt).slice(0, 200).replace(/\s+/g, ' ')}"`)
+  debugLog(configPath, config, parts.join(' '))
+}
+
+// ── hook ───────────────────────────────────────────────────────────────────
+
+function pickPrompt(input) {
+  for (const key of ['prompt', 'description', 'task']) {
+    const v = input?.[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
+}
+
+export async function fetchRegistry(ctx) {
+  try {
+    if (!ctx?.model?.list) return []
+    const raw = ctx.model.list()
+    const res = (raw && typeof raw.then === 'function') ? await raw : await Effect.runPromise(raw)
+    if (Array.isArray(res?.data)) return res.data
+    return Array.isArray(res) ? res : []
+  } catch {
+    return []
+  }
+}
+
+async function routeHook(ctx, hook) {
+  const started = Date.now()
+  try {
+    if (!TARGET_TOOLS.has(hook?.tool)) return
+    const input = hook?.input
+    if (!input || typeof input !== 'object') return
+    // Explicit caller override always wins.
+    if (typeof input.model === 'string' && input.model.trim()) return
+
+    const configPath = process.env.MODEL_ROUTER_CONFIG || DEFAULT_CONFIG_PATH
+    const config = loadConfig(configPath)
+    if (!config || config.enabled === false) return
+
+    const debug = debugOn(config)
+    const dryRun = dryRunOn(config)
+    const registry = await fetchRegistry(ctx)
+    if (debug) debugSummary(configPath, config, registry)
+
+    const layaEnabled = config.classification?.provider === 'laya'
+    const auth = resolveToken(config.classification?.auth)
+    if (layaEnabled && !auth.ok && debug) debugLog(configPath, config, `inactive: ${auth.error}`)
+
+    const prompt = pickPrompt(input)
+    const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
+    const decision = await resolveDecision({
+      config,
+      prompt,
+      registry,
+      classify: layaEnabled && auth.ok ? makeClassifier(config, auth.token, log) : undefined,
+      log,
+    })
+    const latencyMs = Date.now() - started
+
+    if (!decision) {
+      if (debug) debugLog(configPath, config, `no candidate: tool=${hook.tool} hash=${hashPrompt(prompt)} registry=${registry.length}`)
+      return
+    }
+
+    if (!dryRun) input.model = decision.ref
+    auditDecision(configPath, config, { prompt, decision, latencyMs })
+    if (debug) debugLine(configPath, config, hook, prompt, decision, latencyMs, dryRun)
+  } catch {
+    // fail-open: a router bug must never break delegation
+  }
+}
+
+export const ModelRouterPlugin = (ctx) =>
+  Effect.gen(function* () {
+    yield* ctx.tool.hook('execute.before', (hook) =>
+      Effect.promise(() => routeHook(ctx, hook).catch(() => {})),
+    )
+  })
+
+export default define({ id: 'opencode-model-router', effect: ModelRouterPlugin })

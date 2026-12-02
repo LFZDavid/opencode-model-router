@@ -1,0 +1,49 @@
+{
+  "enabled": true,
+  "defaultCategory": "default",
+  "categories": {
+    "code": {
+      "economy": ["github-copilot/mai-code-2-flash#low", "opencode/claude-haiku-5-5#low", "opencode-go/deepseek-v4.1-flash#low"],
+      "balanced": ["github-copilot/mai-code-2#medium", "github-copilot/gpt-5.3-codex#medium", "opencode/claude-sonnet-5-5#medium"],
+      "premium": ["opencode/claude-opus-5-5#high", "opencode/gpt-6.2-astra#high"]
+    },
+    "vision": {
+      "balanced": ["opencode-go/mimo-v2.6-flash", "opencode/gemini-3.8-flash#medium", "opencode/claude-sonnet-5-5#medium"]
+    },
+    "default": {
+      "balanced": ["opencode/claude-haiku-5-5#low", "opencode-go/deepseek-v4.1-flash#low", "opencode/claude-sonnet-5-5#medium"]
+    }
+  },
+  "rules": {
+    "strong": {
+      "vision": ["image", "screenshot", "ocr", "diagram"],
+      "code": ["code", "implémente", "refactor", "fix", "test"]
+    },
+    "weak": {
+      "vision": ["photo", "ui", "mockup"],
+      "code": ["bug", "function", "script", "api"],
+      "default": ["résume", "traduis", "explique"]
+    }
+  },
+  "classification": {
+    "provider": "laya",
+    "baseUrl": "https://laya.ovh.sitez-vous.com",
+    "path": "/v1/systemone",
+    "timeoutMs": 3500,
+    "minConfidence": 0.65,
+    "levelMinConfidence": 0.5,
+    "cacheTtlMs": 300000,
+    "auth": { "type": "none" },
+    "fallback": {
+      "enabled": false,
+      "baseUrl": "https://api.openai.com",
+      "path": "/v1/chat/completions",
+      "model": "gpt-4.1-nano",
+      "timeoutMs": 1500,
+      "maxTokens": 60,
+      "temperature": 0
+    }
+  },
+  "audit": { "enabled": true, "path": "audit.jsonl" },
+  "debug": { "enabled": true, "verbose": false, "dryRun": false, "path": "debug.log" }
+}
