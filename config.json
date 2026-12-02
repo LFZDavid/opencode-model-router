@@ -29,7 +29,7 @@
     "provider": "laya",
     "baseUrl": "https://classifier.example.com",
     "path": "/v1/systemone",
-    "timeoutMs": 3500,
+    "timeoutMs": 5000,
     "minConfidence": 0.65,
     "levelMinConfidence": 0.5,
     "cacheTtlMs": 300000,

@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.1]
+
+### Fixed
+- Concurrent identical classifier calls (duplicate `execute.before` hooks, plugin reloads) now share one in-flight Laya/fallback request via a process-wide map; entries are cleared on settle so failures are not cached.
+- Default Laya timeout raised from 3500 ms to 5000 ms (`config.json`, code fallback, private config).
+
 ## [0.2.0]
 
 ### Added

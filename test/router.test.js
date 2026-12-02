@@ -610,4 +610,55 @@ await testAsync('resolveDecision: Laya level below threshold uses balanced', asy
   assert.equal(d.levelOrigin, 'default')
 })
 
+// 14. concurrent identical classifier calls share a single HTTP request
+await testAsync('makeClassifier: concurrent same prompt → one fetch', async () => {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = async () => {
+      calls++
+      await new Promise((r) => setTimeout(r, 25))
+      return {
+        ok: true,
+        json: async () => ({ answers: { q1: { choice: 'code', answer_confidence: 0.9 }, q2: { choice: 'balanced', answer_confidence: 0.8 } } }),
+      }
+    }
+    const config = baseConfig({
+      classification: { provider: 'laya', baseUrl: 'https://laya.test', minConfidence: 0.65, levelMinConfidence: 0.5, cacheTtlMs: 0, auth: { type: 'none' } },
+    })
+    const classify = makeClassifier(config)
+    const [a, b] = await Promise.all([classify('dedup identical prompt'), classify('dedup identical prompt')])
+    assert.equal(calls, 1)
+    assert.deepEqual(a, b)
+    assert.equal(a.category, 'code')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+// 15. different prompts do not share the in-flight entry
+await testAsync('makeClassifier: different prompts → two fetches', async () => {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = async () => {
+      calls++
+      await new Promise((r) => setTimeout(r, 25))
+      return {
+        ok: true,
+        json: async () => ({ answers: { q1: { choice: 'code', answer_confidence: 0.9 }, q2: { choice: 'balanced', answer_confidence: 0.8 } } }),
+      }
+    }
+    const config = baseConfig({
+      classification: { provider: 'laya', baseUrl: 'https://laya.test', minConfidence: 0.65, levelMinConfidence: 0.5, cacheTtlMs: 0, auth: { type: 'none' } },
+    })
+    const classify = makeClassifier(config)
+    const [a, b] = await Promise.all([classify('dedup distinct alpha'), classify('dedup distinct beta')])
+    assert.equal(calls, 2)
+    assert.deepEqual(a, b)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)

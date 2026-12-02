@@ -185,6 +185,33 @@ export function pickCandidate(category, level, categories, registry) {
 
 const memCache = new Map()
 
+// In-flight dedup shared across plugin instances (config reloads register the
+// same `execute.before` hook several times, so identical classifier POSTs race).
+const INFLIGHT_KEY = Symbol.for('opencode-model-router.inflight')
+
+/** Runs `fn` once per key while a call with that key is in flight; entry cleared on settle. */
+function dedupe(key, fn) {
+  const inflight = (globalThis[INFLIGHT_KEY] ??= new Map())
+  const existing = inflight.get(key)
+  if (existing) return existing
+  const promise = Promise.resolve().then(fn)
+  inflight.set(key, promise)
+  const clear = () => {
+    if (inflight.get(key) === promise) inflight.delete(key)
+  }
+  promise.then(clear, clear)
+  return promise
+}
+
+function classifierKey(kind, config, prompt) {
+  const c = config.classification || {}
+  const f = c.fallback || {}
+  const relevant = kind === 'laya'
+    ? { baseUrl: c.baseUrl, path: c.path, minConfidence: c.minConfidence, levelMinConfidence: c.levelMinConfidence, authType: c.auth?.type, categories: Object.keys(config.categories || {}) }
+    : { baseUrl: f.baseUrl, path: f.path, model: f.model, maxTokens: f.maxTokens, temperature: f.temperature, authType: f.auth?.type, categories: Object.keys(config.categories || {}) }
+  return `${kind}:${hashPrompt(`${prompt ?? ''}\u0000${JSON.stringify(relevant)}`)}`
+}
+
 /**
  * Resolve a routing decision for a prompt.
  * Chain: cache → Laya/light model → strong rules → weak rules → default.
@@ -416,7 +443,7 @@ async function callLaya(config, prompt, token, log) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(c.auth, token) },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(Number(c.timeoutMs ?? 2500)),
+      signal: AbortSignal.timeout(Number(c.timeoutMs ?? 5000)),
     })
     if (!res.ok) {
       log?.(`laya ${Date.now() - t0}ms miss http=${res.status}`)
@@ -527,9 +554,17 @@ export function makeClassifier(config, token, log) {
   const layaAuth = resolveLayaToken(config.classification?.auth, token)
   return async (prompt) => {
     let result = null
-    if (layaAuth.ok) result = await callLaya(config, prompt, layaAuth.token, log)
-    else log?.('laya skip: no token')
-    return result || callFallback(config, prompt, log)
+    if (layaAuth.ok) {
+      result = await dedupe(
+        classifierKey('laya', config, prompt),
+        () => callLaya(config, prompt, layaAuth.token, log),
+      )
+    } else log?.('laya skip: no token')
+    if (result) return result
+    return dedupe(
+      classifierKey('fallback', config, prompt),
+      () => callFallback(config, prompt, log),
+    )
   }
 }
 
