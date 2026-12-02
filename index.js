@@ -594,8 +594,6 @@ function resolveFrom(configPath, p) {
   return path.isAbsolute(p) ? p : path.resolve(path.dirname(configPath), p)
 }
 
-let debugSummaryDone = false
-
 function debugLog(configPath, config, msg) {
   if (!config.debug?.path) return
   appendLine(resolveFrom(configPath, config.debug.path), `[${new Date().toISOString()}] ${msg}`)
@@ -621,9 +619,9 @@ function unknownRefs(config, registry) {
   return out
 }
 
-function debugSummary(configPath, config, registry, tokenSource) {
-  if (debugSummaryDone) return
-  debugSummaryDone = true
+function debugSummary(configPath, config, registry, tokenSource, state) {
+  if (state?.done) return
+  if (state) state.done = true
   const cats = Object.entries(config.categories || {})
     .map(([c, lv]) => `${c}:${Object.keys(lv || {}).join('/')}`)
     .join(', ')
@@ -635,7 +633,7 @@ function debugSummary(configPath, config, registry, tokenSource) {
     configPath,
     config,
     `loaded: config=${path.resolve(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
-      `token=${tokenSource || 'none'} audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
+      `baseUrl=${config.classification?.baseUrl || '-'} token=${tokenSource || 'none'} audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
   )
 }
 
@@ -701,7 +699,7 @@ export async function fetchRegistry(ctx) {
   }
 }
 
-async function routeHook(ctx, hook) {
+async function routeHook(ctx, hook, summaryState) {
   const started = Date.now()
   try {
     if (!TARGET_TOOLS.has(hook?.tool)) return
@@ -719,7 +717,7 @@ async function routeHook(ctx, hook) {
     const registry = await fetchRegistry(ctx)
     const layaEnabled = config.classification?.provider === 'laya'
     const auth = resolveLayaToken(config.classification?.auth, ctx.options?.token)
-    if (debug) debugSummary(configPath, config, registry, auth.source)
+    if (debug) debugSummary(configPath, config, registry, auth.source, summaryState)
     if (layaEnabled && !auth.ok && debug) debugLog(configPath, config, 'inactive: no token')
 
     const prompt = pickPrompt(input)
@@ -753,11 +751,15 @@ async function routeHook(ctx, hook) {
  * @param {object} ctx OpenCode plugin context.
  * @returns {Effect} effect registering the hook.
  */
-export const ModelRouterPlugin = (ctx) =>
-  Effect.gen(function* () {
+export const ModelRouterPlugin = (ctx) => {
+  // Per-activation state: a hot reload creates a fresh activation, so `loaded:`
+  // is emitted once per activation rather than once per module.
+  const summaryState = { done: false }
+  return Effect.gen(function* () {
     yield* ctx.tool.hook('execute.before', (hook) =>
-      Effect.promise(() => routeHook(ctx, hook).catch(() => {})),
+      Effect.promise(() => routeHook(ctx, hook, summaryState).catch(() => {})),
     )
   })
+}
 
 export default define({ id: 'opencode-model-router', effect: ModelRouterPlugin })

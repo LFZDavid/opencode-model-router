@@ -661,4 +661,37 @@ await testAsync('makeClassifier: different prompts → two fetches', async () =>
   }
 })
 
+// 16. each activation re-emits the `loaded:` summary (hot reload keeps module, new activation)
+await testAsync('ModelRouterPlugin: loaded summary re-emitted per activation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-reload-'))
+  const debugPath = path.join(dir, 'debug.log')
+  const configFile = path.join(dir, 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: { provider: 'laya', baseUrl: 'https://laya.test', cacheTtlMs: 0, auth: { type: 'none' } },
+    debug: { enabled: true, path: debugPath },
+  })))
+  const activate = () => {
+    let beforeHook
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => [] },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    return beforeHook
+  }
+  try {
+    await activate()({ tool: 'subagent', input: { prompt: 'first' } })
+    await activate()({ tool: 'subagent', input: { prompt: 'second' } })
+    const lines = fs.readFileSync(debugPath, 'utf8').split('\n').filter((l) => l.includes('loaded:'))
+    assert.equal(lines.length, 2, 'one loaded: line per activation')
+    for (const line of lines) {
+      assert.match(line, /baseUrl=https:\/\/laya\.test/)
+      assert.match(line, /token=none/)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)

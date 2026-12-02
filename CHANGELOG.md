@@ -2,6 +2,15 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.2]
+
+### Fixed
+- `loaded:` debug summary is now emitted once per plugin activation instead of once per module. A hot reload (new activation, same module) logs again after option changes.
+- The `loaded:` summary includes the effective `baseUrl` alongside the token source (`token=options|env:<NAME>|none`).
+
+### Changed
+- Private config thresholds lowered: `classification.minConfidence` 0.65 → 0.60, `classification.levelMinConfidence` 0.50 → 0.40. Code and example `config.json` defaults unchanged.
+
 ## [0.2.1]
 
 ### Fixed
