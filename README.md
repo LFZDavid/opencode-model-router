@@ -38,6 +38,8 @@ printf '%s' '<your-value>' > ~/.config/opencode/secrets/laya-key && chmod 600 ~/
 
 OpenCode resolves `{file:...}` before the plugin receives its options.
 
+> The shipped config is an example: replace the `categories` with your own valid model refs. See the warning in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#categories) (no automatic mode; nothing routes without it).
+
 ## Installation
 
 | Method | Entry | Clone required | Update mode |
@@ -53,6 +55,22 @@ OpenCode resolves `{file:...}` before the plugin receives its options.
 Use a directory: a single `.js` file is rejected. `link:` specs are unsupported. Never declare the plugin twice, including both a config entry and a plugins-directory entry, or OpenCode reports `Duplicate plugin ID`. The package is not published to npm yet.
 
 Equivalent CLI form: `opencode plugin add '<spec>'`. GitHub installs are cached under `~/.cache/opencode/npm/`.
+
+### Keeping it up to date
+
+Git/npm installs download into the OpenCode cache; **no `git clone`** is needed. Cloning only concerns local directory, `file://` and symlink methods.
+
+1. Edit the tag in `opencode.json`: `#v0.2.0` → `#vX.Y.Z`.
+2. Reloading the config installs the new version into a **new** cache directory. If the server does not reload, run `opencode service restart`.
+3. Without editing the file: `opencode plugin update 'github:LFZDavid/opencode-model-router#v0.2.0'`.
+4. Rollback: set the previous tag back. For strict immutability, pin the full SHA: `git+https://github.com/LFZDavid/opencode-model-router.git#<sha40>`.
+5. Verify what runs:
+   ```bash
+   grep 'model-router' ~/.local/share/opencode/log/opencode.log | tail -3
+   opencode plugin list
+   ls -d ~/.cache/opencode/npm/git-opencode-model-router-*
+   ```
+6. Purge old versions (destructive, then restart): `rm -rf ~/.cache/opencode/npm/git-opencode-model-router-*`
 
 ## Options
 

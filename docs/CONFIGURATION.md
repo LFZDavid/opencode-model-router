@@ -42,6 +42,9 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 - Example: `"defaultCategory": "default"`
 
 ### `categories`
+
+> **⚠️ There is no automatic mode.** The plugin does not pick categories, levels or models for you. You MUST define `categories` yourself, with levels (`economy`/`balanced`/`premium`) and model refs valid for your instance (list them with `opencode api GET /api/model`). Otherwise nothing is routed: fail-open, the agent's own model is kept.
+
 - Type: object `{ [category]: { [level]: string[] } }`. Required for any routing. Missing → nothing routed.
 - Levels: `economy`, `balanced`, `premium`. Missing level → `balanced` is used, then the first defined level.
 - Ref format: `provider/model` or `provider/model#variant`.
