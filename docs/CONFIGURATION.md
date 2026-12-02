@@ -9,9 +9,10 @@ First match wins:
 1. `options.configPath` (plugin option in `opencode.json`)
 2. `MODEL_ROUTER_CONFIG` (env var, absolute or relative path)
 3. `config.local.json` next to `index.js` (git-ignored)
-4. `config.json` next to `index.js` (generic example)
+4. `$XDG_CONFIG_HOME/opencode/model-router.config.json` (default `~/.config/opencode/model-router.config.json`) — survives updates
+5. `config.json` next to `index.js` (generic example)
 
-Plugin options that also override file keys (applied after loading, see [TOKEN.md](TOKEN.md)):
+Plugin options that also override file keys (applied after loading, see [authentication.md](authentication.md)):
 
 | Option | Overrides |
 |--------|-----------|
@@ -26,7 +27,7 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 
 - `{env:VAR}` — expanded by the plugin from `process.env` in every string of the file. Unset variables stay literal (`{env:VAR}`), which disables the matching ref or auth.
 - `{file:~/...}` — resolved by OpenCode **before** `options` reach the plugin. Only valid in `opencode.json` plugin options, not in the router config file.
-- `~` is **not** expanded by the plugin. Use `{file:~/...}` in `opencode.json` or an absolute path.
+- `~` is **not** expanded by the plugin, except in `classification.auth.tokenFile` and `classification.fallback.auth.tokenFile` where a leading `~/` resolves against the home directory.
 - Relative paths (`audit.path`, `debug.path`) resolve from the directory containing the config file in use, not from the cwd.
 
 ## Top-level keys
@@ -114,17 +115,21 @@ Authentication for Laya (and the fallback classifier, see below).
 
 | Key | Type | Default | Effect |
 |-----|------|---------|--------|
-| `type` | `none` \| `bearer` \| `header` | `none` | `header` sends `headerName: token`; any other type with a token sends `Authorization: Bearer <token>` |
-| `tokenEnv` | string | none | env var name holding the token (may be `{env:...}`). Used when `options.token` is absent |
+| `type` | `none` \| `bearer` \| `header` | `none` | `header` sends `headerName: token`; any other type with a token sends `Authorization: Bearer <token>`. Only an explicit `none` skips token resolution; an `auth` object without `type` still resolves `tokenFile`/`tokenEnv` |
+| `tokenFile` | string | none | path to a file holding the token (absolute or `~/...`). Read by the plugin, trimmed; used when `options.token` is absent |
+| `tokenEnv` | string | none | env var name holding the token (may be `{env:...}`). Used when `options.token` and a readable `tokenFile` are absent |
 | `headerName` | string | `X-API-Key` | header name when `type` is `header` |
 
 Behaviour:
-- Token precedence: `options.token` → env named by `tokenEnv` → none.
+- Token precedence: `options.token` → `auth.tokenFile` (when readable and non-empty) → env named by `tokenEnv` → none.
 - `type: "none"` with no token → no auth header, Laya still runs.
-- Token required (`type` ≠ `none`) but absent → Laya disabled, debug line `inactive: no token`, rules/default apply.
+- Token required (`type` ≠ `none`) but absent from every source → Laya disabled, debug line `inactive: no token`, rules/default apply.
+- A `tokenFile` that is missing, unreadable, or empty does **not** disable auth by itself: the plugin logs the cause (`tokenFile unreadable: <path>` / `tokenFile empty: <path>` or `tokenFile empty`) then falls through to `tokenEnv`. The content is never printed.
+- A token file readable by group or other (`stat` mode & `0o077`) logs `tokenFile permissions: <path> is readable by group/other`; this is a debug warning, not a failure.
+- The `loaded:` summary reports the source as `token=options|file:<path>|env:<NAME>|none`.
 
 ```json
-"auth": { "type": "header", "tokenEnv": "LAYA_API_KEY", "headerName": "X-API-Key" }
+"auth": { "type": "header", "tokenFile": "~/.laya-token", "headerName": "X-API-Key" }
 ```
 
 ### `classification.fallback`
@@ -139,7 +144,7 @@ OpenAI-compatible light classifier. Runs **only** when `provider` is `laya` and 
 | `timeoutMs` | number | `1500` | request timeout |
 | `maxTokens` | number | `60` | `max_tokens` |
 | `temperature` | number | `0` | `temperature` |
-| `auth` | object | none | same shape as `classification.auth`; **the token is the one resolved from `classification.auth`** (see note) |
+| `auth` | object | none | independent auth for the fallback call; same shape as `classification.auth` (`type`, `tokenFile`, `tokenEnv`, `headerName`). It never inherits the Laya token, and a failing `tokenFile` falls back to this object's own `tokenEnv` |
 
 Example:
 ```json
@@ -149,7 +154,7 @@ Example:
 }
 ```
 
-> ⚠️ Note: `fallback.auth` does not resolve its own token. It reuses the token from `classification.auth`/`options.token`. Do not send the Laya token to a third-party endpoint.
+> ⚠️ Note: `fallback.auth` is resolved independently. It never inherits the Laya token from `classification.auth` or `options.token`, so a third-party endpoint only receives a credential declared on the fallback itself.
 
 ## `audit`
 
@@ -173,7 +178,7 @@ Each line: `timestamp`, `promptHash` (sha256, no raw prompt), `category`, `level
 | `dryRun` | boolean | `false` | logs decisions but does not set `input.model`. Env `MODEL_ROUTER_DRY_RUN=1|true` forces on |
 | `path` | string | none | debug log file (no log without it) |
 
-Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|env:NAME|none>` and `unknown=[...]` (refs absent from the registry, max 10 listed).
+Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|file:<path>|env:NAME|none>` and `unknown=[...]` (refs absent from the registry, max 10 listed).
 
 ```json
 "debug": { "enabled": true, "verbose": false, "dryRun": false, "path": "debug.log" }

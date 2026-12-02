@@ -7,6 +7,7 @@
 // with plain `node`).
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_CONFIG_PATH = path.join(MODULE_DIR, 'config.json')
 const LOCAL_CONFIG_PATH = path.join(MODULE_DIR, 'config.local.json')
+const USER_CONFIG_FILE = path.join('opencode', 'model-router.config.json')
 const TARGET_TOOLS = new Set(['subagent', 'task'])
 const LEVELS = ['economy', 'balanced', 'premium']
 
@@ -54,19 +56,51 @@ export function hashPrompt(prompt) {
   return crypto.createHash('sha256').update(String(prompt ?? '')).digest('hex')
 }
 
-/** Config resolution: options path → MODEL_ROUTER_CONFIG → local config → default. */
+/** Default user config path: `$XDG_CONFIG_HOME/opencode/model-router.config.json` (or `~/.config/...`). */
+export function userConfigPath() {
+  const base = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), '.config')
+  return path.join(base, USER_CONFIG_FILE)
+}
+
+/**
+ * Pure precedence selector (no filesystem access).
+ * First match wins: options.configPath → env config → module local → user config → module default.
+ * @param {{optionConfigPath?: string, envConfigPath?: string, localExists?: boolean, localPath?: string, userExists?: boolean, userPath?: string, defaultPath?: string}} args
+ * @returns {string} selected path.
+ */
+export function selectConfigPath({
+  optionConfigPath,
+  envConfigPath,
+  localExists,
+  localPath = LOCAL_CONFIG_PATH,
+  userExists,
+  userPath = userConfigPath(),
+  defaultPath = DEFAULT_CONFIG_PATH,
+}) {
+  if (typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
+    return path.resolve(optionConfigPath.trim())
+  }
+  if (envConfigPath) return path.resolve(envConfigPath)
+  if (localExists) return localPath
+  if (userExists) return userPath
+  return defaultPath
+}
+
 /**
  * Resolves the config file path. First match wins:
- * options.configPath → MODEL_ROUTER_CONFIG → config.local.json → config.json.
+ * options.configPath → MODEL_ROUTER_CONFIG → config.local.json → user config → config.json.
  * @param {string} [optionConfigPath] value of plugin option `configPath`.
  * @returns {string} absolute or resolved path to read.
  */
 export function resolveConfigPath(optionConfigPath) {
-  if (typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
-    return path.resolve(optionConfigPath.trim())
-  }
-  if (process.env.MODEL_ROUTER_CONFIG) return path.resolve(process.env.MODEL_ROUTER_CONFIG)
-  return fs.existsSync(LOCAL_CONFIG_PATH) ? LOCAL_CONFIG_PATH : DEFAULT_CONFIG_PATH
+  const userPath = userConfigPath()
+  return selectConfigPath({
+    optionConfigPath,
+    envConfigPath: process.env.MODEL_ROUTER_CONFIG,
+    localExists: fs.existsSync(LOCAL_CONFIG_PATH),
+    userPath,
+    userExists: fs.existsSync(userPath),
+  })
 }
 
 /** Read + env-expand the resolved config file. Returns null on missing/invalid file. */
@@ -365,25 +399,88 @@ function authHeaders(auth, token) {
   return { Authorization: `Bearer ${token}` }
 }
 
-function resolveLayaToken(auth, optionToken) {
-  const direct = typeof optionToken === 'string' ? optionToken.trim() : ''
-  if (direct) return { ok: true, token: direct, source: 'options' }
-  if (!auth || !auth.type || auth.type === 'none') return { ok: true, token: null, source: 'none' }
-  const name = auth.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
-  const token = name && !name.includes('{env:') ? process.env[name] : ''
-  if (!token) return { ok: false, token: null, source: 'none' }
-  return { ok: true, token, source: `env:${name}` }
+/**
+ * Read a token from a file path (`~/` expanded). Trims whitespace/CR/LF.
+ * Returns `{ token, error, warning }`; on any problem `token` is '' and `error`
+ * names the cause (path only, never the file content). `warning` flags
+ * group/other-readable permissions without failing resolution.
+ */
+function readTokenFile(file) {
+  const raw = String(file ?? '').trim()
+  if (!raw) return { token: '', error: 'tokenFile empty' }
+  const resolved = raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : path.resolve(raw)
+  let token
+  try {
+    token = fs.readFileSync(resolved, 'utf8').trim()
+  } catch {
+    return { token: '', error: `tokenFile unreadable: ${resolved}` }
+  }
+  if (!token) return { token: '', error: `tokenFile empty: ${resolved}` }
+  let warning = ''
+  try {
+    if (fs.statSync(resolved).mode & 0o077) {
+      warning = `tokenFile permissions: ${resolved} is readable by group/other`
+    }
+  } catch { /* stat failure must not block auth */ }
+  return { token, error: null, warning }
 }
 
-function resolveFallbackToken(auth) {
+/** Token from the env var named by `tokenEnv` (empty when unset or unresolved `{env:...}`). */
+function tokenFromEnv(name) {
+  const key = name ? String(expandEnv(String(name))).trim() : ''
+  return key && !key.includes('{env:') ? process.env[key] || '' : ''
+}
+
+/**
+ * Resolve the Laya token. Precedence: `options.token` → `auth.tokenFile` →
+ * `auth.tokenEnv` → none. A failing `tokenFile` logs its cause and falls
+ * through to `tokenEnv` instead of disabling auth.
+ */
+function resolveLayaToken(auth, optionToken, log) {
+  const direct = typeof optionToken === 'string' ? optionToken.trim() : ''
+  if (direct) return { ok: true, token: direct, source: 'options' }
+  // Only an explicit `type: "none"` (or no auth block) skips token resolution.
+  if (!auth || auth.type === 'none') return { ok: true, token: null, source: 'none' }
+  let fileError = null
+  if (auth.tokenFile) {
+    const file = String(expandEnv(String(auth.tokenFile))).trim()
+    const { token, error, warning } = readTokenFile(file)
+    if (warning) log?.(warning)
+    if (token) return { ok: true, token, source: `file:${file}` }
+    fileError = error || `tokenFile unreadable: ${file}`
+    log?.(fileError)
+  }
+  const name = auth.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
+  const token = tokenFromEnv(name)
+  if (token) return { ok: true, token, source: `env:${name}` }
+  if (fileError) return { ok: false, token: null, source: 'none', error: fileError }
+  return { ok: false, token: null, source: 'none' }
+}
+
+/**
+ * Resolve the fallback token. Precedence: inline `token`/`value` →
+ * `auth.tokenFile` → `auth.tokenEnv` → none. A failing `tokenFile` falls
+ * through to the fallback's own `tokenEnv`; the Laya token is never inherited.
+ */
+function resolveFallbackToken(auth, log) {
   if (auth?.type === 'none') return { ok: true, token: null, source: 'none' }
   const directValue = auth?.token ?? auth?.value
   const direct = typeof directValue === 'string' ? directValue.trim() : ''
   if (direct) return { ok: true, token: direct, source: 'fallback-config' }
+  let fileError = null
+  if (auth?.tokenFile) {
+    const file = String(expandEnv(String(auth.tokenFile))).trim()
+    const { token, error, warning } = readTokenFile(file)
+    if (warning) log?.(warning)
+    if (token) return { ok: true, token, source: `file:${file}` }
+    fileError = error || `tokenFile unreadable: ${file}`
+    log?.(fileError)
+  }
   const name = auth?.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
-  const token = name && !name.includes('{env:') ? process.env[name] : ''
-  if (!token) return { ok: false, token: null, source: 'none' }
-  return { ok: true, token, source: `env:${name}` }
+  const token = tokenFromEnv(name)
+  if (token) return { ok: true, token, source: `env:${name}` }
+  if (fileError) return { ok: false, token: null, source: 'none', error: fileError }
+  return { ok: false, token: null, source: 'none' }
 }
 
 function parseJsonLoose(content) {
@@ -478,7 +575,7 @@ async function callFallback(config, prompt, log) {
       log?.('fallback-model skip: disabled')
       return null
     }
-    const auth = resolveFallbackToken(f.auth)
+    const auth = resolveFallbackToken(f.auth, log)
     if (!auth.ok) {
       log?.('fallback skipped: no auth')
       return null
@@ -540,18 +637,21 @@ async function callFallback(config, prompt, log) {
  * Builds the async classifier used by resolveDecision: Laya, then the optional light model.
  * Laya and fallback auth are resolved independently; the Laya token is never passed to fallback.
  * @param {object} config loaded config (with options overlay).
- * @param {string} [token] Laya token already resolved from options (overrides classification.auth).
+ * @param {object|string} [tokenOrAuth] already-resolved Laya auth object (`{ok, token, source}`),
+ *   or a raw option token (resolved here for backwards compatibility).
  * @param {(msg: string) => void} [log] debug logger.
  * @returns {(prompt: string) => Promise<object|null>}
  */
-export function makeClassifier(config, token, log) {
+export function makeClassifier(config, tokenOrAuth, log) {
   if (config.classification?.provider !== 'laya') {
     return async () => {
       log?.('laya skip: provider != laya')
       return null
     }
   }
-  const layaAuth = resolveLayaToken(config.classification?.auth, token)
+  const layaAuth = tokenOrAuth && typeof tokenOrAuth === 'object' && 'ok' in tokenOrAuth
+    ? tokenOrAuth
+    : resolveLayaToken(config.classification?.auth, tokenOrAuth, log)
   return async (prompt) => {
     let result = null
     if (layaAuth.ok) {
@@ -559,7 +659,10 @@ export function makeClassifier(config, token, log) {
         classifierKey('laya', config, prompt),
         () => callLaya(config, prompt, layaAuth.token, log),
       )
-    } else log?.('laya skip: no token')
+    } else {
+      log?.('laya skip: no token')
+      if (layaAuth.error) log?.(layaAuth.error)
+    }
     if (result) return result
     return dedupe(
       classifierKey('fallback', config, prompt),
@@ -714,19 +817,22 @@ async function routeHook(ctx, hook, summaryState) {
 
     const debug = debugOn(config)
     const dryRun = dryRunOn(config)
+    const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
     const registry = await fetchRegistry(ctx)
     const layaEnabled = config.classification?.provider === 'laya'
-    const auth = resolveLayaToken(config.classification?.auth, ctx.options?.token)
+    const auth = resolveLayaToken(config.classification?.auth, ctx.options?.token, log)
     if (debug) debugSummary(configPath, config, registry, auth.source, summaryState)
-    if (layaEnabled && !auth.ok && debug) debugLog(configPath, config, 'inactive: no token')
+    if (layaEnabled && !auth.ok && debug) {
+      debugLog(configPath, config, 'inactive: no token')
+      if (auth.error) debugLog(configPath, config, auth.error)
+    }
 
     const prompt = pickPrompt(input)
-    const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
     const decision = await resolveDecision({
       config,
       prompt,
       registry,
-      classify: layaEnabled ? makeClassifier(config, auth.token, log) : undefined,
+      classify: layaEnabled ? makeClassifier(config, auth, log) : undefined,
       log,
     })
     const latencyMs = Date.now() - started

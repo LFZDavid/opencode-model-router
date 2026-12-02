@@ -8,6 +8,9 @@ import {
   classifyByRules,
   pickCandidate,
   resolveDecision,
+  resolveConfigPath,
+  selectConfigPath,
+  userConfigPath,
   expandEnv,
   fetchRegistry,
   makeClassifier,
@@ -393,6 +396,422 @@ await testAsync('ModelRouterPlugin: missing token disables Laya and applies rule
   }
 })
 
+await testAsync('ModelRouterPlugin: auth.tokenFile supplies Bearer token', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'laya.token')
+  fs.writeFileSync(tokenPath, '  file-secret\n')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-file.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return {
+      ok: true,
+      json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }),
+    }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    assert.equal(authorization, 'Bearer file-secret')
+    const log = fs.readFileSync(debugPath, 'utf8')
+    assert.ok(log.includes(`token=file:${tokenPath}`), 'loaded log names the file source')
+    assert.equal(log.includes('file-secret'), false, 'token value must never be logged')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: unreadable tokenFile disables Laya and names the cause', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-missing-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'absent.token')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-file.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  const originalFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = async () => { fetchCalls++; throw new Error('must not fetch') }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'please OCR this screenshot' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'g/flash')
+    assert.equal(fetchCalls, 0, 'no request without a token')
+    const log = fs.readFileSync(debugPath, 'utf8')
+    assert.match(log, /inactive: no token/)
+    assert.ok(log.includes(`tokenFile unreadable: ${tokenPath}`), 'cause names the path')
+    assert.equal(log.includes('token=none'), true)
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: token precedence options > tokenFile > tokenEnv', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-precedence-'))
+  const configFile = path.join(dir, 'config.json')
+  const tokenPath = path.join(dir, 'laya.token')
+  fs.writeFileSync(tokenPath, 'file-token\n')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-order.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath, tokenEnv: 'ROUTER_TEST_FILE_ENV_TOKEN' },
+    },
+  })))
+  process.env.ROUTER_TEST_FILE_ENV_TOKEN = 'env-token'
+  const originalFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (_url, options) => {
+    seen.push(options.headers.Authorization)
+    return {
+      ok: true,
+      json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }),
+    }
+  }
+  async function route(options) {
+    let beforeHook
+    const ctx = {
+      options: { configPath: configFile, ...options },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+  }
+  try {
+    await route({ token: 'options-token' })
+    await route({})
+    assert.equal(seen[0], 'Bearer options-token')
+    assert.equal(seen[1], 'Bearer file-token')
+  } finally {
+    delete process.env.ROUTER_TEST_FILE_ENV_TOKEN
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: fallback does not inherit Laya tokenFile', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-fallback-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'laya.token')
+  fs.writeFileSync(tokenPath, 'laya-file-token\n')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-file-isolated.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath },
+      fallback: {
+        enabled: true, baseUrl: 'https://fallback-file-isolated.test', model: 'small',
+        auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_FALLBACK_TOKEN' },
+      },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  delete process.env.ROUTER_TEST_MISSING_FALLBACK_TOKEN
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, authorization: options.headers.Authorization })
+    return { ok: false, status: 503, json: async () => ({}) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'please OCR this screenshot' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(requests.length, 1, 'fallback must not be called without its own auth')
+    assert.match(requests[0].url, /^https:\/\/laya-file-isolated\.test/)
+    assert.equal(requests[0].authorization, 'Bearer laya-file-token')
+    assert.equal(requests.some((request) => request.url.startsWith('https://fallback-file-isolated.test')), false)
+    assert.match(fs.readFileSync(debugPath, 'utf8'), /fallback skipped: no auth/)
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Regression: an unreadable tokenFile must fall through to tokenEnv, not disable auth.
+await testAsync('ModelRouterPlugin: unreadable tokenFile falls back to tokenEnv', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-env-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'absent.token')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-env-fallback.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath, tokenEnv: 'ROUTER_TEST_ENV_TOKEN' },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  process.env.ROUTER_TEST_ENV_TOKEN = 'env-secret'
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return { ok: true, json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    assert.equal(authorization, 'Bearer env-secret', 'env token used after tokenFile failure')
+    const log = fs.readFileSync(debugPath, 'utf8')
+    assert.ok(log.includes(`tokenFile unreadable: ${tokenPath}`), 'failure cause logged')
+    assert.ok(log.includes('token=env:ROUTER_TEST_ENV_TOKEN'), 'source reports env fallback')
+    assert.equal(log.includes('env-secret'), false, 'token value never logged')
+  } finally {
+    delete process.env.ROUTER_TEST_ENV_TOKEN
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Empty token file: explicit `tokenFile empty` cause, then tokenEnv fallback.
+await testAsync('ModelRouterPlugin: empty tokenFile logs cause then uses tokenEnv', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-empty-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'blank.token')
+  fs.writeFileSync(tokenPath, '   \n')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-empty-fallback.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: tokenPath, tokenEnv: 'ROUTER_TEST_EMPTY_ENV_TOKEN' },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  process.env.ROUTER_TEST_EMPTY_ENV_TOKEN = 'env-after-empty'
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return { ok: true, json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    assert.equal(authorization, 'Bearer env-after-empty')
+    const log = fs.readFileSync(debugPath, 'utf8')
+    assert.match(log, /tokenFile empty: /)
+    assert.equal(log.includes('tokenFile unreadable: \n'), false, 'no empty path reported')
+  } finally {
+    delete process.env.ROUTER_TEST_EMPTY_ENV_TOKEN
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// `~/` in tokenFile resolves against the home directory; loose perms warn but do not fail.
+await testAsync('ModelRouterPlugin: tokenFile expands ~/ and warns on loose permissions', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-home-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  const tokenPath = path.join(dir, 'router-token')
+  fs.writeFileSync(tokenPath, 'home-secret\n')
+  fs.chmodSync(tokenPath, 0o644)
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-home.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenFile: '~/router-token' },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  const previousHome = process.env.HOME
+  process.env.HOME = dir
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return { ok: true, json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    assert.equal(authorization, 'Bearer home-secret', '~/ tokenFile resolved')
+    const log = fs.readFileSync(debugPath, 'utf8')
+    assert.ok(log.includes(`token=file:~/router-token`), 'source keeps the configured path')
+    assert.match(log, /tokenFile permissions: .*readable by group\/other/)
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// auth without an explicit type must still resolve tokenFile (no silent unauthenticated call).
+await testAsync('ModelRouterPlugin: auth without type resolves tokenFile', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-notype-'))
+  const configFile = path.join(dir, 'config.json')
+  const tokenPath = path.join(dir, 'laya.token')
+  fs.writeFileSync(tokenPath, 'notype-secret\n')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-notype.test', cacheTtlMs: 0,
+      auth: { tokenFile: tokenPath },
+    },
+  })))
+  const originalFetch = globalThis.fetch
+  let authorization
+  globalThis.fetch = async (_url, options) => {
+    authorization = options.headers.Authorization
+    return { ok: true, json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    assert.equal(authorization, 'Bearer notype-secret')
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Fallback tokenFile failure falls back to its own tokenEnv; never reuses the Laya token.
+await testAsync('ModelRouterPlugin: fallback unreadable tokenFile uses its own tokenEnv', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-fallback-env-'))
+  const configFile = path.join(dir, 'config.json')
+  const tokenPath = path.join(dir, 'absent-fallback.token')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-fb-env.test', cacheTtlMs: 0,
+      auth: { type: 'bearer', tokenEnv: 'ROUTER_TEST_MISSING_LAYA_TOKEN' },
+      fallback: {
+        enabled: true, baseUrl: 'https://fallback-fb-env.test', model: 'small',
+        auth: { type: 'bearer', tokenFile: tokenPath, tokenEnv: 'ROUTER_TEST_FALLBACK_ENV_TOKEN' },
+      },
+    },
+  })))
+  delete process.env.ROUTER_TEST_MISSING_LAYA_TOKEN
+  process.env.ROUTER_TEST_FALLBACK_ENV_TOKEN = 'fallback-env-secret'
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, authorization: options.headers.Authorization })
+    if (url.startsWith('https://fallback-fb-env.test')) {
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"category":"code","level":"economy"}' } }] }) }
+    }
+    return { ok: false, status: 503, json: async () => ({}) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: 'laya-only-token' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a model for this request' } })
+    const fallback = requests.find((request) => request.url.startsWith('https://fallback-fb-env.test'))
+    assert.ok(fallback, 'fallback called')
+    assert.equal(fallback.authorization, 'Bearer fallback-env-secret')
+    assert.notEqual(fallback.authorization, 'Bearer laya-only-token', 'Laya token never reused')
+  } finally {
+    delete process.env.ROUTER_TEST_FALLBACK_ENV_TOKEN
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Audit JSONL must never contain the token value.
+await testAsync('ModelRouterPlugin: audit JSONL never contains the token', async () => {
+  fs.mkdirSync('/tmp/opencode', { recursive: true })
+  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-audit-token-'))
+  const configFile = path.join(dir, 'config.json')
+  const auditPath = path.join(dir, 'audit.jsonl')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-audit.test', cacheTtlMs: 0,
+      auth: { type: 'none' },
+    },
+    audit: { enabled: true, path: auditPath },
+  })))
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ answers: { q1: { choice: 'code', confidence: 0.9 } } }) })
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: 'audit-secret-token' },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a code model' } })
+    const lines = fs.readFileSync(auditPath, 'utf8').split('\n').filter(Boolean)
+    assert.ok(lines.length >= 1, 'audit line written')
+    for (const line of lines) {
+      assert.equal(line.includes('audit-secret-token'), false, 'token absent from audit entry')
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 9. fetchRegistry: ctx.model.list returns Effect-like (non-thenable) → data extracted
 await testAsync('fetchRegistry: Effect-like list → registry entries', async () => {
   const entries = [{ providerID: 'p', id: 'sonnet' }, { providerID: 'p', id: 'haiku' }]
@@ -691,6 +1110,53 @@ await testAsync('ModelRouterPlugin: loaded summary re-emitted per activation', a
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 9. config precedence: user config is the new link between local and default
+test('userConfigPath: honours XDG_CONFIG_HOME', () => {
+  const previous = process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME = '/tmp/xdg-router-test'
+  try {
+    assert.equal(userConfigPath(), path.join('/tmp/xdg-router-test', 'opencode', 'model-router.config.json'))
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = previous
+  }
+})
+
+test('selectConfigPath: user config used when local absent and user present', () => {
+  const selected = selectConfigPath({
+    localExists: false,
+    userExists: true,
+    userPath: '/home/u/.config/opencode/model-router.config.json',
+    defaultPath: '/module/config.json',
+  })
+  assert.equal(selected, '/home/u/.config/opencode/model-router.config.json')
+})
+
+test('selectConfigPath: user config ignored when absent → module default', () => {
+  const selected = selectConfigPath({
+    localExists: false,
+    userExists: false,
+    defaultPath: '/module/config.json',
+  })
+  assert.equal(selected, '/module/config.json')
+})
+
+test('selectConfigPath: local beats user, env beats local, option beats everything', () => {
+  const base = { localPath: '/module/config.local.json', localExists: true, userExists: true, userPath: '/u/config.json', defaultPath: '/module/config.json' }
+  assert.equal(selectConfigPath(base), '/module/config.local.json')
+  assert.equal(selectConfigPath({ ...base, envConfigPath: '/env/config.json' }), '/env/config.json')
+  assert.equal(selectConfigPath({ ...base, envConfigPath: '/env/config.json', optionConfigPath: '/opt/config.json' }), '/opt/config.json')
+})
+
+test('resolveConfigPath: module local config still wins over any user config', () => {
+  const localPath = path.join(path.dirname(new URL('../index.js', import.meta.url).pathname), 'config.local.json')
+  if (fs.existsSync(localPath)) {
+    assert.equal(resolveConfigPath(), localPath)
+  } else {
+    assert.notEqual(resolveConfigPath(), localPath, 'absent local config must not be selected')
   }
 })
 

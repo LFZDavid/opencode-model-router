@@ -2,6 +2,22 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.3]
+
+### Added
+- `classification.auth.tokenFile` (absolute or `~/...`): the plugin reads the Laya token from a file declared in the config, so a GitHub install with a user config needs no `options` at all. The shipped `config.json` keeps `auth: { "type": "none" }`; `tokenFile` is documented, not a default.
+- Token precedence updated to `options.token` → `auth.tokenFile` → `auth.tokenEnv` → none. The `loaded:` summary reports `token=options`, `token=file:<path>`, `token=env:<NAME>`, or `token=none`.
+- `classification.fallback.auth` accepts its own `tokenFile`/`tokenEnv`; it still never inherits the Laya token.
+- Default user config at `$XDG_CONFIG_HOME/opencode/model-router.config.json` (`~/.config/opencode/model-router.config.json`), read after `config.local.json` and before the shipped `config.json`. No file is created; a missing file is skipped.
+- One-line GitHub install: `{"plugins": ["github:LFZDavid/opencode-model-router#main"]}` needs no options when the user config exists.
+
+### Fixed
+- A missing, unreadable, or empty `tokenFile` no longer disables auth on its own: the plugin logs the cause (`tokenFile unreadable: <path>` / `tokenFile empty: <path>` or `tokenFile empty`) and falls through to `tokenEnv`. Delegations are never blocked; the content is never printed.
+- An `auth` object with `tokenFile`/`tokenEnv` but no explicit `type` now resolves the token instead of silently sending an unauthenticated request. Only `type: "none"` skips resolution.
+- The fallback classifier applies the same `tokenFile` → `tokenEnv` fallback with its own credentials, never the Laya token.
+- A token file readable by group or other logs a non-blocking `tokenFile permissions: <path> is readable by group/other` warning.
+- Laya token resolution is performed once per activation and the resolved auth is passed to the classifier, avoiding a second read per call.
+
 ## [0.2.2]
 
 ### Fixed

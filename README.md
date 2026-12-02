@@ -12,7 +12,73 @@ OpenCode V2 plugin that routes `subagent`/`task` delegations from prompt context
 
 Any lookup failure continues to the next step.
 
-## Quick start: hosted Laya
+## Installation
+
+Add the plugin to `opencode.json`:
+
+```json
+{
+  "plugins": ["github:LFZDavid/opencode-model-router#main"]
+}
+```
+
+No options are required if the [user config](#configure) exists. `#main` follows the branch, so each reload picks up the latest code; pin `#vX.Y.Z` instead to freeze a version.
+
+| Method | Entry | Clone required | Update mode |
+| --- | --- | --- | --- |
+| GitHub tag | `github:LFZDavid/opencode-model-router#v0.2.3` | No; OpenCode fetches it | Select a new tag |
+| GitHub branch | `github:LFZDavid/opencode-model-router#main` | No; OpenCode fetches it | Refresh the cached checkout |
+| GitHub SHA | `github:LFZDavid/opencode-model-router#<sha>` | No; OpenCode fetches it | Select a new commit SHA |
+| Local directory | `/absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
+| File URL | `file:///absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
+| Relative path | `../opencode-model-router` | Yes, if not present | Pull or edit that directory |
+| Config plugins directory | `<config>/plugins/opencode-model-router/` symlink or copy | Yes for source | Update source or replace copy |
+
+Use a directory: a single `.js` file is rejected. `link:` specs are unsupported. Never declare the plugin twice, including both a config entry and a plugins-directory entry, or OpenCode reports `Duplicate plugin ID`. The package is not published to npm yet.
+
+Equivalent CLI form: `opencode plugin add '<spec>'`. GitHub installs are cached under `~/.cache/opencode/npm/`.
+
+For an unattended, step-by-step install performed by an AI agent (diagnostics, duplicate detection, categories, Laya auth, verification, rollback), follow [`AGENT_INSTALL.md`](AGENT_INSTALL.md).
+
+## Configure
+
+Create `~/.config/opencode/model-router.config.json` (or `$XDG_CONFIG_HOME/opencode/model-router.config.json`): copy the shipped [`config.json`](config.json) and replace the `your-provider/...` refs with your own model refs.
+
+```bash
+mkdir -p ~/.config/opencode
+cp /path/to/opencode-model-router/config.json ~/.config/opencode/model-router.config.json
+$EDITOR ~/.config/opencode/model-router.config.json
+```
+
+This file survives plugin updates. Everything inside a GitHub install lives in the OpenCode cache (`~/.cache/opencode/npm/...`) and is replaced or orphaned when the version changes, so edits there are lost. Keep your config in the user path and no plugin option is needed.
+
+> The shipped config is an example: replace the `categories` with your own valid model refs. See the warning in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#categories) (no automatic mode; nothing routes without it).
+
+Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` (module dir) → user config → shipped `config.json`. The user config is never created by the plugin; if it is absent, the next file wins.
+
+The user config can also carry the Laya credential, so no plugin `options` is needed:
+
+```json
+{
+  "classification": {
+    "provider": "laya",
+    "baseUrl": "https://laya.example.com",
+    "path": "/v1/systemone",
+    "auth": { "type": "bearer", "tokenFile": "~/.laya-token" }
+  }
+}
+```
+
+With `~/.laya-token` holding the value and mode `0600`, the install stays `{"plugins": ["github:LFZDavid/opencode-model-router#main"]}`. The plugin reads the file itself on each activation.
+
+### Alternative configuration
+
+- **Explicit file** — `{"plugins": [{"package": "github:LFZDavid/opencode-model-router#main", "options": {"configPath": "~/.config/opencode/router.json"}}]}` (`{file:...}` expansion applies to options).
+- **Env var** — set `MODEL_ROUTER_CONFIG=/absolute/path/config.json` in the OpenCode process environment.
+- **Local clone** — add `/absolute/path/opencode-model-router` as a plugin and edit `config.local.json` or `config.json` in that directory.
+- **Hosted Laya** — see the example below (add `baseUrl`, `path` and `token` options; keep the credential outside `opencode.json`).
+
+## Hosted Laya example
 
 Keep the credential outside `opencode.json`; see [Authentication](docs/authentication.md).
 
@@ -20,7 +86,7 @@ Keep the credential outside `opencode.json`; see [Authentication](docs/authentic
 {
   "plugins": [
     {
-      "package": "github:LFZDavid/opencode-model-router#v0.2.0",
+      "package": "github:LFZDavid/opencode-model-router#v0.2.3",
       "options": {
         "baseUrl": "https://laya.example.com",
         "path": "/v1/systemone",
@@ -38,31 +104,13 @@ printf '%s' '<your-value>' > ~/.config/opencode/secrets/laya-key && chmod 600 ~/
 
 OpenCode resolves `{file:...}` before the plugin receives its options.
 
-> The shipped config is an example: replace the `categories` with your own valid model refs. See the warning in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#categories) (no automatic mode; nothing routes without it).
-
-## Installation
-
-| Method | Entry | Clone required | Update mode |
-| --- | --- | --- | --- |
-| GitHub tag | `github:LFZDavid/opencode-model-router#v0.2.0` | No; OpenCode fetches it | Select a new tag |
-| GitHub branch | `github:LFZDavid/opencode-model-router#main` | No; OpenCode fetches it | Refresh the cached checkout |
-| GitHub SHA | `github:LFZDavid/opencode-model-router#<sha>` | No; OpenCode fetches it | Select a new commit SHA |
-| Local directory | `/absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
-| File URL | `file:///absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
-| Relative path | `../opencode-model-router` | Yes, if not present | Pull or edit that directory |
-| Config plugins directory | `<config>/plugins/opencode-model-router/` symlink or copy | Yes for source | Update source or replace copy |
-
-Use a directory: a single `.js` file is rejected. `link:` specs are unsupported. Never declare the plugin twice, including both a config entry and a plugins-directory entry, or OpenCode reports `Duplicate plugin ID`. The package is not published to npm yet.
-
-Equivalent CLI form: `opencode plugin add '<spec>'`. GitHub installs are cached under `~/.cache/opencode/npm/`.
-
 ### Keeping it up to date
 
 Git/npm installs download into the OpenCode cache; **no `git clone`** is needed. Cloning only concerns local directory, `file://` and symlink methods.
 
-1. Edit the tag in `opencode.json`: `#v0.2.0` → `#vX.Y.Z`.
+1. Edit the tag in `opencode.json`: `#v0.2.3` → `#vX.Y.Z`.
 2. Reloading the config installs the new version into a **new** cache directory. If the server does not reload, run `opencode service restart`.
-3. Without editing the file: `opencode plugin update 'github:LFZDavid/opencode-model-router#v0.2.0'`.
+3. Without editing the file: `opencode plugin update 'github:LFZDavid/opencode-model-router#v0.2.3'`.
 4. Rollback: set the previous tag back. For strict immutability, pin the full SHA: `git+https://github.com/LFZDavid/opencode-model-router.git#<sha40>`.
 5. Verify what runs:
    ```bash
@@ -82,7 +130,7 @@ Git/npm installs download into the OpenCode cache; **no `git clone`** is needed.
 | `timeoutMs` | Override `classification.timeoutMs`. |
 | `token` | Provide the Laya credential directly after OpenCode reference expansion. |
 
-Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → `config.json`. Token precedence is `options.token` → the environment named by `classification.auth.tokenEnv` → none. Option fields only override the keys they set; all other config remains unchanged.
+Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config (`$XDG_CONFIG_HOME/opencode/model-router.config.json`, default `~/.config/opencode/model-router.config.json`) → `config.json`. Token precedence is `options.token` → `classification.auth.tokenFile` → the environment named by `classification.auth.tokenEnv` → none. Option fields only override the keys they set; all other config remains unchanged.
 
 See [Configuration](docs/CONFIGURATION.md) for the complete schema and routing reference. List models available to this OpenCode instance with:
 
