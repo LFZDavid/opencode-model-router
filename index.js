@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_CONFIG_PATH = path.join(MODULE_DIR, 'config.json')
+const LOCAL_CONFIG_PATH = path.join(MODULE_DIR, 'config.local.json')
 const TARGET_TOOLS = new Set(['subagent', 'task'])
 const LEVELS = ['economy', 'balanced', 'premium']
 
@@ -52,8 +53,14 @@ export function hashPrompt(prompt) {
   return crypto.createHash('sha256').update(String(prompt ?? '')).digest('hex')
 }
 
-/** Read + env-expand config.json. Returns null on missing/invalid file. */
-export function loadConfig(configPath = process.env.MODEL_ROUTER_CONFIG || DEFAULT_CONFIG_PATH) {
+/** Config resolution: MODEL_ROUTER_CONFIG → config.local.json (if present) → config.json. */
+export function resolveConfigPath() {
+  if (process.env.MODEL_ROUTER_CONFIG) return process.env.MODEL_ROUTER_CONFIG
+  return fs.existsSync(LOCAL_CONFIG_PATH) ? LOCAL_CONFIG_PATH : DEFAULT_CONFIG_PATH
+}
+
+/** Read + env-expand the resolved config file. Returns null on missing/invalid file. */
+export function loadConfig(configPath = resolveConfigPath()) {
   try {
     return expandEnv(JSON.parse(fs.readFileSync(configPath, 'utf8')))
   } catch {
@@ -515,7 +522,7 @@ function debugSummary(configPath, config, registry) {
   debugLog(
     configPath,
     config,
-    `loaded: enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
+    `loaded: config=${path.basename(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
       `audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
   )
 }
@@ -585,7 +592,7 @@ async function routeHook(ctx, hook) {
     // Explicit caller override always wins.
     if (typeof input.model === 'string' && input.model.trim()) return
 
-    const configPath = process.env.MODEL_ROUTER_CONFIG || DEFAULT_CONFIG_PATH
+    const configPath = resolveConfigPath()
     const config = loadConfig(configPath)
     if (!config || config.enabled === false) return
 

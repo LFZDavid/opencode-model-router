@@ -2,3 +2,4 @@ node_modules/
 audit.jsonl
 debug.log
 *.log
+config.local.json

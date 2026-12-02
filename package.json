@@ -8,5 +8,8 @@
   "files": ["index.js", "config.json", "README.md"],
   "engines": { "node": ">=18" },
   "keywords": ["opencode", "opencode-plugin", "llm-routing", "subagent"],
-  "license": "MIT"
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/LFZDavid/opencode-model-router.git" },
+  "homepage": "https://github.com/LFZDavid/opencode-model-router#readme",
+  "bugs": { "url": "https://github.com/LFZDavid/opencode-model-router/issues" }
 }

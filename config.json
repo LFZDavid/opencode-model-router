@@ -3,31 +3,31 @@
   "defaultCategory": "default",
   "categories": {
     "code": {
-      "economy": ["github-copilot/mai-code-2-flash#low", "opencode/claude-haiku-5-5#low", "opencode-go/deepseek-v4.1-flash#low"],
-      "balanced": ["github-copilot/mai-code-2#medium", "github-copilot/gpt-5.3-codex#medium", "opencode/claude-sonnet-5-5#medium"],
-      "premium": ["opencode/claude-opus-5-5#high", "opencode/gpt-6.2-astra#high"]
+      "economy": ["your-provider/code-small#low", "your-provider/general-model#low"],
+      "balanced": ["your-provider/code-medium#medium", "your-provider/general-model#medium"],
+      "premium": ["your-provider/code-large#high"]
     },
     "vision": {
-      "balanced": ["opencode-go/mimo-v2.6-flash", "opencode/gemini-3.8-flash#medium", "opencode/claude-sonnet-5-5#medium"]
+      "balanced": ["your-provider/vision-model#medium", "your-provider/general-model#medium"]
     },
     "default": {
-      "balanced": ["opencode/claude-haiku-5-5#low", "opencode-go/deepseek-v4.1-flash#low", "opencode/claude-sonnet-5-5#medium"]
+      "balanced": ["your-provider/general-small#low", "your-provider/general-model#medium"]
     }
   },
   "rules": {
     "strong": {
       "vision": ["image", "screenshot", "ocr", "diagram"],
-      "code": ["code", "implémente", "refactor", "fix", "test"]
+      "code": ["code", "implement", "refactor", "fix", "test"]
     },
     "weak": {
       "vision": ["photo", "ui", "mockup"],
       "code": ["bug", "function", "script", "api"],
-      "default": ["résume", "traduis", "explique"]
+      "default": ["summarize", "translate", "explain"]
     }
   },
   "classification": {
     "provider": "laya",
-    "baseUrl": "https://laya.ovh.sitez-vous.com",
+    "baseUrl": "https://classifier.example.com",
     "path": "/v1/systemone",
     "timeoutMs": 3500,
     "minConfidence": 0.65,
@@ -36,14 +36,14 @@
     "auth": { "type": "none" },
     "fallback": {
       "enabled": false,
-      "baseUrl": "https://api.openai.com",
+      "baseUrl": "https://api.example.com",
       "path": "/v1/chat/completions",
-      "model": "gpt-4.1-nano",
+      "model": "your-provider/small-classifier",
       "timeoutMs": 1500,
       "maxTokens": 60,
       "temperature": 0
     }
   },
   "audit": { "enabled": true, "path": "audit.jsonl" },
-  "debug": { "enabled": true, "verbose": false, "dryRun": false, "path": "debug.log" }
+  "debug": { "enabled": false, "verbose": false, "dryRun": false, "path": "debug.log" }
 }

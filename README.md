@@ -1,83 +1,78 @@
 # opencode-model-router
 
-Route automatiquement le modèle/variant des délégations `subagent` selon le prompt. Le cache (`cacheTtlMs`, clé prompt+config) court-circuite toute décision ; ordre non caché : Laya → modèle léger → règles fortes → règles faibles → défaut. Coût estimé avec Laya : ~0,6–1,1 s par décision non cachée. Fail-open : ne bloque jamais une délégation (toute erreur est avalée, `input.model` explicite gagne).
+OpenCode V2 plugin that picks the model/variant for `subagent`/`task` delegations based on the prompt. It only sets the model when the caller did not pass one explicitly (`input.model` always wins).
 
-## Installation (3 méthodes)
+## How it decides
 
-**a) npm**
+1. **Cache** — same prompt + config within `cacheTtlMs` → cached decision, no lookup.
+2. **Laya classifier** — `POST {baseUrl}{path}`; returns category + level if confidence ≥ `minConfidence` (level applied only if ≥ `levelMinConfidence`).
+3. **Light model** — optional OpenAI-compatible fallback classifier (`classification.fallback`, off by default).
+4. **Rules** — `rules.strong` then `rules.weak` keyword match on the prompt.
+5. **Default** — `defaultCategory`, level `balanced`.
+
+Fail-open: any error is swallowed; the delegation is never blocked. Without a token (`auth` not satisfiable) or a non-`laya` provider, steps 2–3 are skipped and rules apply directly, no network call.
+
+## Install
+
+Pick one:
+
+- **npm**: `npm i -g opencode-model-router` → `{ "plugins": [{ "package": "opencode-model-router" }] }`
+- **Local dir** (directory only, a `.js` file is rejected): `{ "package": "/abs/path/opencode-model-router" }`
+- **GitHub tag**: `{ "package": "github:LFZDavid/opencode-model-router#v0.1.0" }` (upgrade = new tag)
+- **Copy/symlink** into `<config>/plugins/opencode-model-router/` (auto-scan, hot-reload)
+
+⚠️ Never declare it twice (symlink **and** `plugins` entry): `Duplicate plugin ID`.
+
+## Configuration
+
+Config resolution, first match wins:
+
+1. `MODEL_ROUTER_CONFIG` (env path)
+2. `config.local.json` next to `index.js` (git-ignored, put your real models here)
+3. `config.json` next to `index.js` (generic example)
+
+Startup debug line shows the file used: `config=config.local.json`. `{env:VAR}` values are expanded.
+
+| Block | Content |
+|-------|---------|
+| `categories` | `{category: {economy\|balanced\|premium: [refs]}}`, ref = `provider/model` or `provider/model#variant` |
+| `defaultCategory` / `enabled` | fallback category (`default`) / `false` disables plugin |
+| `rules.strong` / `rules.weak` | `{category: [keywords]}` per rule tier, matched in the prompt |
+| `classification` | `provider` (`laya`), `baseUrl`, `path`, `timeoutMs` (3500), `minConfidence` (0.65), `levelMinConfidence` (0.5), `cacheTtlMs`, `auth`, `fallback` |
+| `classification.auth` | `{type: none\|bearer\|header, tokenEnv}` — token read from the env var named by `tokenEnv` |
+| `classification.fallback` | `enabled`, `baseUrl`, `path`, `model`, `timeoutMs`, `maxTokens`, `temperature` |
+| `audit` | `enabled`, `path` (JSONL decision log) |
+| `debug` | `enabled`, `verbose` (adds 200 chars of prompt), `dryRun` (log only), `path` |
+
+Refs must exist in the live registry; unknown refs are ignored (listed in debug output).
+
+## Listing your models
 
 ```bash
-npm i -g opencode-model-router
+opencode api GET /api/model | jq '.[].id'
 ```
 
-```json
-{ "plugins": [{ "package": "opencode-model-router" }] }
-```
+## Environment, debug
 
-**b) Dossier local**
+- `MODEL_ROUTER_CONFIG` — explicit config path (highest precedence)
+- `MODEL_ROUTER_DEBUG=1` / `MODEL_ROUTER_DRY_RUN=1` — force debug / dry-run
+- `<auth.tokenEnv>` — variable holding the classifier token
+- Debug: load summary + one line per delegation in `debug.log`; `dryRun` logs without applying.
 
-```json
-{ "plugins": [{ "package": "/chemin/absolu/vers/opencode-model-router" }] }
-```
+## Limits
 
-⚠️ chemin de **DOSSIER** uniquement — un fichier `.js` est rejeté (`must be a directory`). `file:///...` et `./relatif` sont acceptés.
+- Thinking control only via **variants** (`model#variant`).
+- `vision` category expects a multimodal chat model.
+- No coupling to agents/profiles: uses `ctx.model.list()` only.
 
-**c) Copie/symlink**
-
-Copier ou symlinker le dossier dans `<config>/plugins/opencode-model-router/` — auto-scan + hot-reload, aucune déclaration dans `opencode.json`.
-
-⚠️ Ne jamais déclarer deux fois (symlink + entrée `plugins`) : erreur `Duplicate plugin ID`.
-
-## Install & update via GitHub
-
-Déclarer une release GitHub dans `opencode.json` :
-
-```jsonc
-{"plugins": [{"package": "github:USER/opencode-model-router#v0.1.0"}]}
-```
-
-Specs acceptées : `github:user/repo#tag`, `git+https://github.com/user/repo.git#<sha40>`, dossier local absolu, `file://`, npm `pkg@1.0.0` ou `pkg` (sans auto-update). Un fichier `.js` seul est refusé : fournir un dossier.
-
-- Upgrade : changer le tag dans `opencode.json` (rechargement auto du config), ou `opencode plugin update '<spec>'`.
-- Rollback : remettre le tag précédent, ou un SHA complet pour un verrou strict.
-- Cache : `~/.cache/opencode/npm/…` ; le serveur vérifie les plugins toutes les 24 h.
-- Commandes utiles : `opencode plugin list|check|update`, puis `opencode service restart` si nécessaire.
-- Piège : ne pas déclarer le plugin à la fois par symlink dans `<config>/plugins/` et dans `plugins` → `Duplicate plugin ID`.
-
-## Config
-
-`config.json` à côté de `index.js`, ou chemin alternatif via env `MODEL_ROUTER_CONFIG`. `{env:VAR}` dans les valeurs est expansé.
-
-| Bloc | Contenu |
-|------|---------|
-| `categories` | `{catégorie: {level: [refs ordonnées]}}` — ref = `provider/model` ou `provider/model#variant` |
-| `rules.strong` / `rules.weak` | règles de prompt → catégorie |
-| `classification` | `baseUrl`, `path`, `timeoutMs`, `minConfidence`, `cacheTtlMs`, `auth`, `fallback` |
-| `audit` | chemin JSONL d'audit |
-| `debug` | `enabled`, `path`, `verbose`, `dryRun` |
-
-`classification.auth` = `none|bearer|header` + `tokenEnv` ; token absent ou provider différent de `laya` → Laya et le modèle léger sont sautés, les règles s'appliquent directement sans appel réseau.
-
-## Env
-
-- `MODEL_ROUTER_CONFIG` — chemin alternatif du config
-- `MODEL_ROUTER_DEBUG=1` — force debug (gagne sur config)
-- `MODEL_ROUTER_DRY_RUN=1` — mode dry-run (gagne sur config)
-- `<auth.tokenEnv>` — variable portant le token d'auth Laya
-
-## Debug
-
-`debug.enabled` → résumé de chargement + 1 ligne par délégation dans `debug.log` (`verbose` ajoute 200 caractères de prompt ; `dryRun` logge seulement, n'applique rien).
-
-## Limites
-
-- Seules valeurs de thinking contrôlables = **variantes** (`model#variant`)
-- Catégorie `vision` = modèle multimodal de chat
-- Modèles absents du registry live ignorés
-- Aucun couplage aux agents/profils : `ctx.model.list()` uniquement
-
-## Test
+## Tests
 
 ```bash
 node test/router.test.js
 ```
+
+CI (`.github/workflows/ci.yml`): syntax check, tests, `jq` on `config.json`.
+
+## License
+
+MIT © David LFZ — see [LICENSE](LICENSE).
