@@ -53,16 +53,19 @@ export function hashPrompt(prompt) {
   return crypto.createHash('sha256').update(String(prompt ?? '')).digest('hex')
 }
 
-/** Config resolution: MODEL_ROUTER_CONFIG → config.local.json (if present) → config.json. */
-export function resolveConfigPath() {
-  if (process.env.MODEL_ROUTER_CONFIG) return process.env.MODEL_ROUTER_CONFIG
+/** Config resolution: options path → MODEL_ROUTER_CONFIG → local config → default. */
+export function resolveConfigPath(optionConfigPath) {
+  if (typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
+    return path.resolve(optionConfigPath.trim())
+  }
+  if (process.env.MODEL_ROUTER_CONFIG) return path.resolve(process.env.MODEL_ROUTER_CONFIG)
   return fs.existsSync(LOCAL_CONFIG_PATH) ? LOCAL_CONFIG_PATH : DEFAULT_CONFIG_PATH
 }
 
 /** Read + env-expand the resolved config file. Returns null on missing/invalid file. */
 export function loadConfig(configPath = resolveConfigPath()) {
   try {
-    return expandEnv(JSON.parse(fs.readFileSync(configPath, 'utf8')))
+    return expandEnv(JSON.parse(fs.readFileSync(path.resolve(configPath), 'utf8')))
   } catch {
     return null
   }
@@ -522,7 +525,7 @@ function debugSummary(configPath, config, registry) {
   debugLog(
     configPath,
     config,
-    `loaded: config=${path.basename(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
+    `loaded: config=${path.resolve(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
       `audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
   )
 }
@@ -592,7 +595,7 @@ async function routeHook(ctx, hook) {
     // Explicit caller override always wins.
     if (typeof input.model === 'string' && input.model.trim()) return
 
-    const configPath = resolveConfigPath()
+    const configPath = resolveConfigPath(ctx.options?.configPath)
     const config = loadConfig(configPath)
     if (!config || config.enabled === false) return
 

@@ -18,20 +18,36 @@ Pick one:
 
 - **npm**: `npm i -g opencode-model-router` → `{ "plugins": [{ "package": "opencode-model-router" }] }`
 - **Local dir** (directory only, a `.js` file is rejected): `{ "package": "/abs/path/opencode-model-router" }`
-- **GitHub tag**: `{ "package": "github:LFZDavid/opencode-model-router#v0.1.0" }` (upgrade = new tag)
+- **GitHub tag**: `{ "package": "github:LFZDavid/opencode-model-router#v0.1.1" }` (upgrade = new tag)
 - **Copy/symlink** into `<config>/plugins/opencode-model-router/` (auto-scan, hot-reload)
 
 ⚠️ Never declare it twice (symlink **and** `plugins` entry): `Duplicate plugin ID`.
 
 ## Configuration
 
+For GitHub/npm installs, **recommended**: keep private config outside the repository and set `options.configPath` in `opencode.json`. This path survives OpenCode copying the plugin into its npm cache.
+
+```json
+{
+  "plugins": [
+    {
+      "package": "github:LFZDavid/opencode-model-router#v0.1.1",
+      "options": {
+        "configPath": "/home/alice/.config/opencode/model-router.json"
+      }
+    }
+  ]
+}
+```
+
 Config resolution, first match wins:
 
-1. `MODEL_ROUTER_CONFIG` (env path)
-2. `config.local.json` next to `index.js` (git-ignored, put your real models here)
-3. `config.json` next to `index.js` (generic example)
+1. `options.configPath` (non-empty plugin option; recommended for GitHub/npm installs)
+2. `MODEL_ROUTER_CONFIG` (env path)
+3. `config.local.json` next to `index.js` (git-ignored, put real models here for source installs)
+4. `config.json` next to `index.js` (generic example)
 
-Startup debug line shows the file used: `config=config.local.json`. `{env:VAR}` values are expanded.
+Startup debug line shows the absolute file used: `config=/home/alice/.config/opencode/model-router.json`. `{env:VAR}` values are expanded.
 
 | Block | Content |
 |-------|---------|
@@ -54,7 +70,7 @@ opencode api GET /api/model | jq '.[].id'
 
 ## Environment, debug
 
-- `MODEL_ROUTER_CONFIG` — explicit config path (highest precedence)
+- `MODEL_ROUTER_CONFIG` — explicit config path (after `options.configPath`)
 - `MODEL_ROUTER_DEBUG=1` / `MODEL_ROUTER_DRY_RUN=1` — force debug / dry-run
 - `<auth.tokenEnv>` — variable holding the classifier token
 - Debug: load summary + one line per delegation in `debug.log`; `dryRun` logs without applying.

@@ -11,6 +11,7 @@ import {
   expandEnv,
   fetchRegistry,
   makeClassifier,
+  ModelRouterPlugin,
 } from '../index.js'
 
 let passed = 0
@@ -164,7 +165,44 @@ test('loadConfig: reads and expands config file', () => {
   assert.equal(config.categories.default.balanced[0], 'p/haiku')
 })
 
-// 8. fetchRegistry: ctx.model.list returns Effect-like (non-thenable) → data extracted
+// 8. plugin option configPath overrides env, local, and default resolution
+await testAsync('ModelRouterPlugin: options.configPath has highest precedence', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-options-'))
+  const optionFile = path.join(dir, 'option.json')
+  const envFile = path.join(dir, 'env.json')
+  fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+    categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+  })))
+  fs.writeFileSync(envFile, JSON.stringify(baseConfig({
+    categories: { code: { balanced: ['p/haiku'] }, default: { balanced: ['p/haiku'] } },
+  })))
+
+  const previousEnv = process.env.MODEL_ROUTER_CONFIG
+  process.env.MODEL_ROUTER_CONFIG = envFile
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: optionFile },
+      model: { list: () => registry() },
+      tool: {
+        hook: (_name, callback) => {
+          beforeHook = callback
+          return []
+        },
+      },
+    }
+    ModelRouterPlugin(ctx).next()
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'p/sonnet')
+  } finally {
+    if (previousEnv === undefined) delete process.env.MODEL_ROUTER_CONFIG
+    else process.env.MODEL_ROUTER_CONFIG = previousEnv
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 9. fetchRegistry: ctx.model.list returns Effect-like (non-thenable) → data extracted
 await testAsync('fetchRegistry: Effect-like list → registry entries', async () => {
   const entries = [{ providerID: 'p', id: 'sonnet' }, { providerID: 'p', id: 'haiku' }]
   const ctx = { model: { list: () => ({ location: 'test', data: entries }) } }
