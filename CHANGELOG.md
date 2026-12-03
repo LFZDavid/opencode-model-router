@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.9]
+
+### Added
+- `scripts/router-profile.sh`: `--help`/`-h` usage output and explicit usage exit codes (64 on usage error, while `--check` keeps 0/1/2).
+
 ## [0.2.8]
 
 ### Added

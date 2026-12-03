@@ -8,25 +8,22 @@ TARGET="${MODEL_ROUTER_CONFIG:-$HOME/.config/opencode/model-router.config.json}"
 
 usage() {
   cat <<'EOF'
-Usage: router-profile <name> [--force] | ls | show | --check | --help
+router-profile — switch model-router configuration profiles
 
-  <name>      Activate <profiles>/<name>.json by symlinking it to the active
-              config target. Refuses to replace a regular (non-symlink) file
-              unless --force is given.
-  --force     Allow replacing a regular file at the target path.
-  ls          List available profiles, marking the active one.
-  show        Show the active profile path and a summary (baseUrl, categories).
-  --check     Verify every provider/model#variant ref against
-              `opencode api GET /api/model`.
-              Exit 0 all valid, 1 missing refs, 2 catalogue unavailable.
-  --help      Show this help.
+Usage:
+  router-profile ls                 list profiles, mark active
+  router-profile <name>             activate <profiles>/<name>.json
+  router-profile <name> --force     overwrite a regular file at the target path
+  router-profile show               show active profile summary
+  router-profile --check            validate refs/variants against the live registry
+  router-profile --help | -h        this help
 
-Environment:
-  MODEL_ROUTER_PROFILES  Profiles directory (default ~/.config/opencode/model-router.profiles)
-  MODEL_ROUTER_CONFIG    Active config path   (default ~/.config/opencode/model-router.config.json)
+Paths:
+  profiles  ${MODEL_ROUTER_PROFILES:-$HOME/.config/opencode/model-router.profiles}
+  target    ${MODEL_ROUTER_CONFIG:-$HOME/.config/opencode/model-router.config.json}
 
-Profiles contain private URLs (and possibly secret paths). Keep them out of
-the repository; only this script and its docs are versioned.
+Exit codes:
+  0 ok   1 invalid/missing ref   2 registry unavailable   64 usage error
 EOF
 }
 
@@ -152,7 +149,8 @@ done
 cmd="${args[0]:-}"
 
 case "$cmd" in
-  ''|--help|-h|help) usage ;;
+  --help|-h|help) usage ;;
+  '') usage >&2; exit 64 ;;
   ls) list_profiles ;;
   show) show_active ;;
   --check) check_refs ;;
