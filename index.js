@@ -560,6 +560,16 @@ function parseJsonLoose(content) {
   }
 }
 
+/** Truncated raw snippet for fallback diagnostics: content → message → body. */
+function fallbackRawSnippet(content, message, rawBody) {
+  let s
+  if (typeof content === 'string' && content.length) s = content
+  else if (message != null) s = JSON.stringify(message)
+  else s = rawBody
+  if (s == null) return ''
+  return String(s).replace(/\s+/g, ' ').slice(0, 300)
+}
+
 async function callLaya(config, prompt, token, log) {
   try {
     const c = config.classification || {}
@@ -681,10 +691,33 @@ async function callFallback(config, prompt, log, ctx) {
       log?.(`fallback-model ${Date.now() - t0}ms miss http=${res.status}`)
       return null
     }
-    const json = await res.json()
-    const parsed = parseJsonLoose(json?.choices?.[0]?.message?.content)
-    if (!parsed || !cats.includes(parsed.category)) {
-      log?.(`fallback-model ${Date.now() - t0}ms miss invalid json or category`)
+    const json = await (async () => {
+      if (typeof res.text === 'function') {
+        const raw = await res.text()
+        try { return { json: JSON.parse(raw), raw } } catch { return { json: null, raw } }
+      }
+      try { return { json: await res.json(), raw: null } } catch { return { json: null, raw: null } }
+    })()
+    const message = json.json?.choices?.[0]?.message
+    const content = message?.content
+    const parsed = parseJsonLoose(content)
+    const finishReason = json.json?.choices?.[0]?.finish_reason
+    const model = json.json?.model
+    let cause = null
+    if (!parsed) {
+      if (typeof content === 'string' && content.trim() !== '') cause = 'invalid json'
+      else if (json.json === null && json.raw) cause = 'invalid json'
+      else cause = 'no content'
+    } else if (parsed.category === undefined || parsed.category === null) {
+      cause = 'missing category'
+    } else if (!cats.includes(parsed.category)) {
+      cause = `category '${parsed.category}' not in [${cats.join(', ')}]`
+    }
+    if (cause) {
+      log?.(`fallback-model ${Date.now() - t0}ms miss ${cause} finish_reason=${finishReason ?? 'none'} model=${model ?? 'none'}`)
+      if (config.debug?.enabled === true) {
+        log?.(`fallback raw: ${fallbackRawSnippet(content, message, json.raw)}`)
+      }
       return null
     }
     let level = parsed.level

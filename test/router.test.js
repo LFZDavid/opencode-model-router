@@ -1253,4 +1253,60 @@ await testAsync('ModelRouterPlugin: fallback integration never inherits Laya tok
   assert.notEqual(fallback.authorization, 'Bearer laya-only-token')
 })
 
+// fallback parse failure: valid JSON without `category` → missing category, no throw.
+await testAsync('callFallback: JSON without category logs missing category + metadata', async () => {
+  const originalFetch = globalThis.fetch
+  const lines = []
+  try {
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => JSON.stringify({
+        model: 'small-x',
+        choices: [{ message: { content: '{"level":"economy"}' }, finish_reason: 'stop' }],
+      }),
+    })
+    const config = baseConfig({
+      classification: {
+        provider: 'laya', cacheTtlMs: 0,
+        fallback: { enabled: true, baseUrl: 'https://fallback-missing.test', model: 'small', auth: { type: 'none' } },
+      },
+      debug: { enabled: true },
+    })
+    const classify = makeClassifier(config, { ok: false, token: null, source: 'none' }, (m) => lines.push(m))
+    const res = await classify('fallback missing category probe')
+    assert.equal(res, null)
+    const joined = lines.join('\n')
+    assert.match(joined, /miss missing category/)
+    assert.match(joined, /finish_reason=stop/)
+    assert.match(joined, /model=small-x/)
+    assert.match(joined, /fallback raw:.*level/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+// fallback parse failure: non-JSON body → invalid json cause, no throw.
+await testAsync('callFallback: non-JSON body logs invalid json', async () => {
+  const originalFetch = globalThis.fetch
+  const lines = []
+  try {
+    globalThis.fetch = async () => ({ ok: true, text: async () => 'not json at all' })
+    const config = baseConfig({
+      classification: {
+        provider: 'laya', cacheTtlMs: 0,
+        fallback: { enabled: true, baseUrl: 'https://fallback-invalid.test', model: 'small', auth: { type: 'none' } },
+      },
+      debug: { enabled: true },
+    })
+    const classify = makeClassifier(config, { ok: false, token: null, source: 'none' }, (m) => lines.push(m))
+    const res = await classify('fallback invalid json probe')
+    assert.equal(res, null)
+    const joined = lines.join('\n')
+    assert.match(joined, /miss invalid json/)
+    assert.match(joined, /fallback raw: not json at all/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)

@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.5]
+
+### Fixed
+- Fallback parse diagnostics: miss logs now report a cause (`invalid json`, `no content`, `missing category`, or category not in the allowed list) plus `finish_reason` and `model`; when `debug.enabled` is true a truncated raw snippet of the offending response is logged.
+
 ## [0.2.4]
 
 ### Added
