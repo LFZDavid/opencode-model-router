@@ -2,6 +2,14 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.4.0]
+
+### Added
+- Per-launch profile selection: `MODEL_ROUTER_PROFILE=<name>` loads `<profilesDir>/<name>.json` (`MODEL_ROUTER_PROFILES`, default `~/.config/opencode/model-router.profiles`) for the delegations of that process. It takes precedence over `options.configPath`, `MODEL_ROUTER_CONFIG`, `config.local.json`, the user config and the shipped `config.json`; when the variable is unset, resolution is unchanged.
+- `scripts/ocp <profile> [args...]` wrapper: forwards a trailing `.json`, requires `--standalone` (a shared OpenCode service reuses its first launch environment), refuses a blank profile or `--server` with exit code 64, and exports `MODEL_ROUTER_PROFILE` for that process only.
+- Safe name validation (no `/`, `\`, `.`/`..`, absolute paths) and fail-open handling: unknown profile → warning + global fallback; invalid profile JSON → warning with path + no routing; warnings emitted once per activation and `profile:` recorded in the debug log.
+- Docs: README "Profile per launch", `docs/CONFIGURATION.md` file resolution, and tests for precedence, fallbacks, warnings-once and process isolation.
+
 ## [0.3.4]
 
 ### Fixed

@@ -6,11 +6,14 @@ Full reference for every key read by `index.js`. Each key lists its type, defaul
 
 First match wins:
 
-1. `options.configPath` (plugin option in `opencode.json`)
-2. `MODEL_ROUTER_CONFIG` (env var, absolute or relative path)
-3. `config.local.json` next to `index.js` (git-ignored)
-4. `$XDG_CONFIG_HOME/opencode/model-router.config.json` (default `~/.config/opencode/model-router.config.json`) — survives updates
-5. `config.json` next to `index.js` (generic example)
+1. `MODEL_ROUTER_PROFILE` — per-launch profile `<profilesDir>/<name>.json` (`MODEL_ROUTER_PROFILES`, default `~/.config/opencode/model-router.profiles`). A missing or invalid profile **name** (unsafe/traversal) or a valid name with no file warns and falls back to the chain below. But an existing profile file with invalid JSON does **not** fall back: routing is disabled (`routing disabled`) and the chain is never consulted.
+2. `options.configPath` (plugin option in `opencode.json`)
+3. `MODEL_ROUTER_CONFIG` (env var, absolute or relative path)
+4. `config.local.json` next to `index.js` (git-ignored)
+5. `$XDG_CONFIG_HOME/opencode/model-router.config.json` (default `~/.config/opencode/model-router.config.json`) — survives updates
+6. `config.json` next to `index.js` (generic example)
+
+The historical chain (2 → 6) is untouched when `MODEL_ROUTER_PROFILE` is unset. Profiles are normally selected by `scripts/ocp`, which also passes `--standalone` (see README "Profile per launch").
 
 Plugin options that also override file keys (applied after loading, see [authentication.md](authentication.md)):
 

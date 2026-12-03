@@ -87,7 +87,7 @@ This file survives plugin updates. Everything inside a GitHub install lives in t
 
 > The shipped config is an example: replace the `categories` with your own valid model refs. See the warning in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#categories) (no automatic mode; nothing routes without it).
 
-Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` (module dir) → user config → shipped `config.json`. The user config is never created by the plugin; if it is absent, the next file wins.
+Config precedence is `MODEL_ROUTER_PROFILE` (per-launch profile, see "Profile per launch" below) → `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` (module dir) → user config → shipped `config.json`. The user config is never created by the plugin; if it is absent, the next file wins.
 
 The user config can also carry the Laya credential, so no plugin `options` is needed:
 
@@ -197,6 +197,27 @@ scripts/router-profile.sh --check        # validate every ref against the live c
 
 > ⚠️ Profiles hold private URLs and may reference secret paths. They live outside this repository — **never commit them**. Only the script and its documentation are versioned.
 
+## Profile per launch (`MODEL_ROUTER_PROFILE` / `ocp`)
+
+The symlink switch above changes one shared config. To run several profiles **at the same time**, bind a profile to a process instead with `MODEL_ROUTER_PROFILE` and OpenCode's `--standalone` flag. `scripts/ocp` wraps both:
+
+```bash
+scripts/ocp review             # launch with <profiles>/review.json
+scripts/ocp fast --model ...   # extra arguments are forwarded to opencode
+```
+
+`ocp <name>` resolves `<profilesDir>/<name>.json` (`MODEL_ROUTER_PROFILES`, default `~/.config/opencode/model-router.profiles`), accepts a trailing `.json`, then runs `opencode --standalone` with `MODEL_ROUTER_PROFILE` bound to that process. `--standalone` is mandatory: an already-running shared service reuses the environment of its first launch, so a profile exported in another terminal would be ignored. `ocp` refuses a blank profile and `--server` (exit 64).
+
+Precedence with a profile: `MODEL_ROUTER_PROFILE` → `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config → `config.json`. A profile file wins over `options.configPath`; the plugin warns once per activation and logs `profile: … configPath-ignored=…` in the debug log. When the variable is unset, resolution is unchanged.
+
+Fail-open: a name with `/`, `..`, `.` or any unsafe character is rejected (warning, global config); a valid but missing profile warns and falls back; an existing profile with invalid JSON warns with its path and disables routing for that delegation without crashing. `input.model` still wins over everything.
+
+Put `ocp` on your `PATH`:
+
+```bash
+ln -s "$(pwd)/scripts/ocp" ~/.local/bin/ocp
+```
+
 ## Profile inheritance (`extends`)
 
 A profile can carry only the distribution (`categories`, `rules`, `defaultCategory`) and inherit the infrastructure (`classification`, `audit`, `debug`) from a base file. `extends` is a string path resolved relative to the **real path of the active config file (symlinks followed)** — when `model-router.config.json` is a symlink into `model-router.profiles/`, a relative `../` resolves from the profile's directory, not the symlink's. A leading `~/` and `{env:VAR}` are expanded.
@@ -276,7 +297,7 @@ Git/npm installs download into the OpenCode cache; **no `git clone`** is needed.
 | `timeoutMs` | Override `classification.timeoutMs`. |
 | `token` | Provide the Laya credential directly after OpenCode reference expansion. |
 
-Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config (`$XDG_CONFIG_HOME/opencode/model-router.config.json`, default `~/.config/opencode/model-router.config.json`) → `config.json`. Token precedence is `options.token` → `classification.auth.tokenFile` → the environment named by `classification.auth.tokenEnv` → `classification.auth.type: "integration"` → none. Option fields only override the keys they set; all other config remains unchanged.
+Config precedence is `MODEL_ROUTER_PROFILE` (per-launch profile) → `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config (`$XDG_CONFIG_HOME/opencode/model-router.config.json`, default `~/.config/opencode/model-router.config.json`) → `config.json`. Token precedence is `options.token` → `classification.auth.tokenFile` → the environment named by `classification.auth.tokenEnv` → `classification.auth.type: "integration"` → none. Option fields only override the keys they set; all other config remains unchanged.
 
 See [Configuration](docs/CONFIGURATION.md) for the complete schema and routing reference. List models available to this OpenCode instance with:
 

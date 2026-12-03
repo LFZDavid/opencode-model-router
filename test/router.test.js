@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 import {
   loadConfig,
   classifyByRules,
@@ -15,6 +17,10 @@ import {
   fetchRegistry,
   makeClassifier,
   ModelRouterPlugin,
+  profilesDir,
+  normalizeProfileName,
+  profileConfigPath,
+  resolveProfileConfigPath,
 } from '../index.js'
 
 let passed = 0
@@ -201,9 +207,101 @@ test('loadConfig: reads and expands config file', () => {
   assert.equal(config.categories.default.balanced[0], 'p/haiku')
 })
 
+test('loadConfig: JSON null or array yields null (no crash, no routing)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-config-shape-'))
+  try {
+    const nullFile = path.join(dir, 'null.json')
+    const arrayFile = path.join(dir, 'array.json')
+    fs.writeFileSync(nullFile, 'null')
+    fs.writeFileSync(arrayFile, '[]')
+    assert.equal(loadConfig(nullFile), null)
+    assert.equal(loadConfig(arrayFile), null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function ocpScript() {
+  return path.join(path.dirname(fileURLToPath(new URL('../index.js', import.meta.url))), 'scripts', 'ocp')
+}
+
+test('scripts/ocp: --server as first argument exits 64 before opencode runs', () => {
+  for (const args of [['--server'], ['--server=https://x']]) {
+    const run = spawnSync('bash', [ocpScript(), ...args], { encoding: 'utf8' })
+    assert.equal(run.status, 64, `ocp ${args.join(' ')} must exit 64 (got ${run.status})`)
+  }
+})
+
+test('scripts/ocp: --server after the profile exits 64 too', () => {
+  for (const args of [['review', '--server'], ['review', '--server=https://x']]) {
+    const run = spawnSync('bash', [ocpScript(), ...args], { encoding: 'utf8' })
+    assert.equal(run.status, 64, `ocp ${args.join(' ')} must exit 64 (got ${run.status})`)
+  }
+})
+
+test('scripts/ocp: no argument prints usage on stderr and exits 64', () => {
+  const run = spawnSync('bash', [ocpScript()], { encoding: 'utf8' })
+  assert.equal(run.status, 64, `ocp with no argument must exit 64 (got ${run.status})`)
+  assert.ok(run.stderr.includes('Usage:'), 'usage must go to stderr')
+  assert.equal(run.stdout, '', 'stdout must stay empty on usage error')
+})
+
+test('scripts/ocp: blank profile prints usage on stderr and exits 64', () => {
+  const run = spawnSync('bash', [ocpScript(), '   '], { encoding: 'utf8' })
+  assert.equal(run.status, 64, `ocp '' must exit 64 (got ${run.status})`)
+  assert.ok(run.stderr.includes('Usage:'), 'usage must go to stderr')
+})
+
+test('scripts/ocp: -h and --help print usage on stdout and exit 0', () => {
+  for (const arg of ['-h', '--help']) {
+    const run = spawnSync('bash', [ocpScript(), arg], { encoding: 'utf8' })
+    assert.equal(run.status, 0, `ocp ${arg} must exit 0 (got ${run.status})`)
+    assert.ok(run.stdout.includes('Usage:'), 'usage must go to stdout')
+    assert.equal(run.stderr, '', 'stderr must stay empty on --help')
+  }
+})
+
+test('scripts/ocp: --help before --server still prints usage on stdout and exits 0', () => {
+  const run = spawnSync('bash', [ocpScript(), '--help', '--server'], { encoding: 'utf8' })
+  assert.equal(run.status, 0, `ocp --help --server must exit 0 (got ${run.status})`)
+  assert.ok(run.stdout.includes('Usage:'), 'usage must go to stdout')
+  assert.equal(run.stderr, '', 'stderr must stay empty on --help')
+})
+
+test('scripts/ocp: execs opencode --standalone with MODEL_ROUTER_PROFILE bound', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocp-stub-'))
+  try {
+    const out = path.join(dir, 'launch.txt')
+    const stub = path.join(dir, 'opencode')
+    fs.writeFileSync(stub, [
+      '#!/usr/bin/env bash',
+      'printf \'MODEL_ROUTER_PROFILE=%s\\n\' "$MODEL_ROUTER_PROFILE" > "$STUB_OUT"',
+      'printf \'ARGC:%s\\n\' "$#" >> "$STUB_OUT"',
+      'for arg in "$@"; do printf \'ARG:%s\\n\' "$arg" >> "$STUB_OUT"; done',
+      'exit 0',
+      '',
+    ].join('\n'))
+    fs.chmodSync(stub, 0o755)
+    const run = spawnSync('bash', [ocpScript(), 'review', '--model', 'x/y'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, STUB_OUT: out },
+    })
+    assert.equal(run.status, 0, `stub launch must succeed (stderr: ${run.stderr})`)
+    const lines = fs.readFileSync(out, 'utf8').split('\n')
+    assert.ok(lines.includes('MODEL_ROUTER_PROFILE=review'), `profile must be bound, got: ${lines.join(' | ')}`)
+    assert.ok(lines.includes('ARGC:3'), `--standalone and two args must be forwarded as 3 argv entries, got: ${lines.join(' | ')}`)
+    assert.ok(lines.includes('ARG:--standalone'), '--standalone must be its own argv entry')
+    assert.ok(lines.includes('ARG:--model'), '--model must be its own argv entry')
+    assert.ok(lines.includes('ARG:x/y'), 'model value must be its own argv entry')
+    assert.ok(!lines.some((l) => l.includes('--standalone --model')), 'args must not be joined into one entry')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 7b. extends: profile distribution inherits base infrastructure (real files in /tmp/opencode)
 function extendsDir(prefix) {
-  return fs.mkdtempSync(path.join('/tmp/opencode', prefix))
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 }
 
 test('loadConfig extends: merges base infra with profile categories', () => {
@@ -1372,11 +1470,22 @@ test('selectConfigPath: local beats user, env beats local, option beats everythi
 })
 
 test('resolveConfigPath: module local config still wins over any user config', () => {
-  const localPath = path.join(path.dirname(new URL('../index.js', import.meta.url).pathname), 'config.local.json')
-  if (fs.existsSync(localPath)) {
-    assert.equal(resolveConfigPath(), localPath)
-  } else {
-    assert.notEqual(resolveConfigPath(), localPath, 'absent local config must not be selected')
+  const localPath = path.join(path.dirname(fileURLToPath(new URL('../index.js', import.meta.url))), 'config.local.json')
+  const previousProfile = process.env.MODEL_ROUTER_PROFILE
+  const previousProfiles = process.env.MODEL_ROUTER_PROFILES
+  delete process.env.MODEL_ROUTER_PROFILE
+  delete process.env.MODEL_ROUTER_PROFILES
+  try {
+    if (fs.existsSync(localPath)) {
+      assert.equal(resolveConfigPath(), localPath)
+    } else {
+      assert.notEqual(resolveConfigPath(), localPath, 'absent local config must not be selected')
+    }
+  } finally {
+    if (previousProfile === undefined) delete process.env.MODEL_ROUTER_PROFILE
+    else process.env.MODEL_ROUTER_PROFILE = previousProfile
+    if (previousProfiles === undefined) delete process.env.MODEL_ROUTER_PROFILES
+    else process.env.MODEL_ROUTER_PROFILES = previousProfiles
   }
 })
 
@@ -1576,6 +1685,412 @@ await testAsync('callFallback: explicit maxTokens is forwarded', async () => {
     assert.equal(res.category, 'code')
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+// ── launch-time profile selection (MODEL_ROUTER_PROFILE) ────────────────────
+
+function saveEnv(...names) {
+  return Object.fromEntries(names.map((n) => [n, process.env[n]]))
+}
+
+function restoreEnv(saved) {
+  for (const [name, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+}
+
+function profileCtx(configFile) {
+  let beforeHook
+  const ctx = {
+    options: configFile ? { configPath: configFile } : {},
+    model: { list: () => registry() },
+    tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+  }
+  ModelRouterPlugin(ctx).next()
+  return beforeHook
+}
+
+function captureStderr() {
+  const original = process.stderr.write
+  let text = ''
+  process.stderr.write = (chunk) => { text += String(chunk); return true }
+  return { text: () => text, restore: () => { process.stderr.write = original } }
+}
+
+test('normalizeProfileName: accepts safe names and strips .json', () => {
+  assert.equal(normalizeProfileName('review'), 'review')
+  assert.equal(normalizeProfileName('  fast.json  '), 'fast')
+  assert.equal(normalizeProfileName('team-a.v2'), 'team-a.v2')
+  assert.equal(normalizeProfileName('UPPER_case-1'), 'UPPER_case-1')
+})
+
+test('normalizeProfileName: rejects traversal and path-like names', () => {
+  for (const bad of ['../x', '/etc/passwd', '..', '.', 'a/b', 'a\\b', '', '   ', 'a b', null, 42]) {
+    assert.equal(normalizeProfileName(bad), null, `expected null for ${JSON.stringify(bad)}`)
+  }
+})
+
+test('profilesDir: env override, trim, ~ expansion, empty → default', () => {
+  const saved = saveEnv('MODEL_ROUTER_PROFILES')
+  try {
+    delete process.env.MODEL_ROUTER_PROFILES
+    assert.equal(profilesDir(), path.join(os.homedir(), '.config', 'opencode', 'model-router.profiles'))
+    process.env.MODEL_ROUTER_PROFILES = '  /tmp/my-profiles  '
+    assert.equal(profilesDir(), '/tmp/my-profiles')
+    process.env.MODEL_ROUTER_PROFILES = '~/proto'
+    assert.equal(profilesDir(), path.join(os.homedir(), 'proto'))
+    process.env.MODEL_ROUTER_PROFILES = '   '
+    assert.equal(profilesDir(), path.join(os.homedir(), '.config', 'opencode', 'model-router.profiles'))
+  } finally {
+    restoreEnv(saved)
+  }
+})
+
+test('profileConfigPath: joins under profiles dir, rejects invalid names', () => {
+  assert.equal(profileConfigPath('review', '/profiles'), path.join('/profiles', 'review.json'))
+  assert.equal(profileConfigPath('review.json', '/profiles'), path.join('/profiles', 'review.json'))
+  assert.equal(profileConfigPath('../x', '/profiles'), null)
+  assert.equal(profileConfigPath('/etc/passwd', '/profiles'), null)
+})
+
+test('resolveProfileConfigPath: absent / invalid / missing / ok', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-status-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  try {
+    delete process.env.MODEL_ROUTER_PROFILE
+    assert.equal(resolveProfileConfigPath().status, 'absent')
+
+    process.env.MODEL_ROUTER_PROFILE = '../x'
+    assert.equal(resolveProfileConfigPath().status, 'invalid')
+
+    process.env.MODEL_ROUTER_PROFILES = dir
+    process.env.MODEL_ROUTER_PROFILE = 'missing'
+    assert.equal(resolveProfileConfigPath().status, 'missing')
+
+    fs.writeFileSync(path.join(dir, 'present.json'), '{}')
+    process.env.MODEL_ROUTER_PROFILE = 'present'
+    const ok = resolveProfileConfigPath()
+    assert.equal(ok.status, 'ok')
+    assert.equal(ok.file, path.join(dir, 'present.json'))
+  } finally {
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('selectConfigPath: profile beats option, env, local and user', () => {
+  const base = {
+    optionConfigPath: '/opt/config.json',
+    envConfigPath: '/env/config.json',
+    localPath: '/module/config.local.json', localExists: true,
+    userExists: true, userPath: '/u/config.json', defaultPath: '/module/config.json',
+  }
+  assert.equal(selectConfigPath({ ...base, profilePath: '/profiles/review.json' }), '/profiles/review.json')
+  assert.equal(selectConfigPath(base), '/opt/config.json')
+})
+
+test('resolveConfigPath: validated profile beats options.configPath', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-resolve-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  try {
+    const profileFile = path.join(dir, 'review.json')
+    fs.writeFileSync(profileFile, '{}')
+    process.env.MODEL_ROUTER_PROFILES = dir
+    process.env.MODEL_ROUTER_PROFILE = 'review'
+    const resolved = resolveProfileConfigPath()
+    assert.equal(resolveConfigPath('/opt/config.json', resolved.file), profileFile)
+  } finally {
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: file routes the delegation and warns once when overriding configPath', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-plugin-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    fs.writeFileSync(path.join(profiles, 'review.json'), JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/haiku'] }, default: { balanced: ['p/haiku'] } },
+    })))
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+
+    process.env.MODEL_ROUTER_PROFILES = profiles
+    process.env.MODEL_ROUTER_PROFILE = 'review'
+    const beforeHook = profileCtx(optionFile)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    await beforeHook({ tool: 'subagent', input: { prompt: 'bug in auth' } })
+    assert.equal(input.model, 'p/haiku')
+    const overrides = warning.text().split('\n').filter((l) => l.includes('overrides options.configPath'))
+    assert.equal(overrides.length, 1, 'override warning emitted exactly once per activation')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: unknown profile warns once and falls back to global config', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-missing-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+    process.env.MODEL_ROUTER_PROFILE = 'nope'
+
+    const beforeHook = profileCtx(optionFile)
+    const first = { prompt: 'refactor this module' }
+    const second = { prompt: 'refactor that module' }
+    await beforeHook({ tool: 'subagent', input: first })
+    process.env.MODEL_ROUTER_PROFILE = ' nope'
+    await beforeHook({ tool: 'subagent', input: second })
+    assert.equal(first.model, 'p/sonnet', 'fallback global config still routes')
+    assert.equal(second.model, 'p/sonnet')
+    const warnings = warning.text().split('\n').filter((l) => l.includes('not found at'))
+    assert.equal(warnings.length, 1, 'missing-profile warning emitted exactly once')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: invalid profile name warns and never reads outside the directory', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-invalid-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = dir
+    process.env.MODEL_ROUTER_PROFILE = '../x'
+
+    const beforeHook = profileCtx(optionFile)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    // Same name with surrounding whitespace must not produce a second warning.
+    process.env.MODEL_ROUTER_PROFILE = ' ../x'
+    await beforeHook({ tool: 'subagent', input: { prompt: 'bug in auth' } })
+    assert.equal(input.model, 'p/sonnet', 'invalid profile falls back to global config')
+    const warns = warning.text().split('\n').filter((l) => l.includes('not a valid profile name'))
+    assert.equal(warns.length, 1, 'repeated invalid profile (padded or not) warns once')
+    assert.ok(warns[0].includes('../x'), 'warning names ../x')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: two distinct invalid names each warn exactly once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-two-invalid-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = dir
+
+    const beforeHook = profileCtx(optionFile)
+    process.env.MODEL_ROUTER_PROFILE = '../x'
+    const first = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input: first })
+    assert.equal(first.model, 'p/sonnet')
+
+    process.env.MODEL_ROUTER_PROFILE = '../y'
+    const second = { prompt: 'refactor that module' }
+    await beforeHook({ tool: 'subagent', input: second })
+    assert.equal(second.model, 'p/sonnet')
+
+    const warns = warning.text().split('\n').filter((l) => l.includes('not a valid profile name'))
+    assert.equal(warns.length, 2, 'two distinct invalid names each warn once')
+    assert.ok(warns.some((l) => l.includes('"../x"')), 'first warning names ../x')
+    assert.ok(warns.some((l) => l.includes('"../y"')), 'second warning names ../y')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: two distinct unknown names each warn exactly once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-two-missing-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+
+    const beforeHook = profileCtx(optionFile)
+    for (const name of ['nope', 'other']) {
+      process.env.MODEL_ROUTER_PROFILE = name
+      const input = { prompt: 'refactor this module' }
+      await beforeHook({ tool: 'subagent', input })
+      assert.equal(input.model, 'p/sonnet', 'fallback global config still routes')
+    }
+    const warns = warning.text().split('\n').filter((l) => l.includes('not found at'))
+    assert.equal(warns.length, 2, 'two distinct missing names each warn once')
+    assert.ok(warns.some((l) => l.includes('"nope"')), 'first warning names nope')
+    assert.ok(warns.some((l) => l.includes('"other"')), 'second warning names other')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: selected config missing outside a profile warns once instead of silence', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-no-config-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES', 'MODEL_ROUTER_CONFIG')
+  const warning = captureStderr()
+  try {
+    delete process.env.MODEL_ROUTER_PROFILE
+    delete process.env.MODEL_ROUTER_CONFIG
+    const missing = path.join(dir, 'absent.json')
+    const beforeHook = profileCtx(missing)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    await beforeHook({ tool: 'subagent', input: { prompt: 'bug in auth' } })
+    assert.equal(input.model, undefined, 'no routing without a readable config (fail-open)')
+    const warns = warning.text().split('\n').filter((l) => l.includes('missing, unreadable or invalid JSON'))
+    assert.equal(warns.length, 1, 'config-missing warning emitted exactly once per activation')
+    assert.ok(warns[0].includes(missing), 'warning names the selected config path')
+    assert.ok(warns[0].includes('routing disabled'), 'warning states routing is disabled')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: invalid JSON fails open without routing', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-badjson-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    fs.writeFileSync(path.join(profiles, 'broken.json'), '{ not json')
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+    process.env.MODEL_ROUTER_PROFILE = 'broken'
+
+    const beforeHook = profileCtx(optionFile)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, undefined, 'invalid JSON must not route')
+    assert.ok(warning.text().includes('missing or unusable'))
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: explicit input.model still wins over the profile', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-model-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    fs.writeFileSync(path.join(profiles, 'review.json'), JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/haiku'] }, default: { balanced: ['p/haiku'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+    process.env.MODEL_ROUTER_PROFILE = 'review'
+
+    const beforeHook = profileCtx(undefined)
+    const input = { model: 'caller/choice', prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'caller/choice')
+  } finally {
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: debug line records profile source and ignored configPath', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-debug-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES', 'MODEL_ROUTER_DEBUG')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    const debugPath = path.join(dir, 'debug.log')
+    fs.writeFileSync(path.join(profiles, 'review.json'), JSON.stringify(baseConfig({
+      debug: { path: debugPath },
+      categories: { code: { balanced: ['p/haiku'] }, default: { balanced: ['p/haiku'] } },
+    })))
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+    process.env.MODEL_ROUTER_PROFILE = 'review'
+    process.env.MODEL_ROUTER_DEBUG = '1'
+
+    const beforeHook = profileCtx(optionFile)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    assert.equal(input.model, 'p/haiku')
+    const lines = fs.readFileSync(debugPath, 'utf8')
+    assert.ok(lines.includes('profile: name=review source=MODEL_ROUTER_PROFILE'))
+    assert.ok(lines.includes(`configPath-ignored=${path.resolve(optionFile)}`))
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('profile: two processes with distinct profiles resolve distinct paths', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-isolation-'))
+  try {
+    const dirA = path.join(dir, 'a')
+    const dirB = path.join(dir, 'b')
+    fs.mkdirSync(dirA)
+    fs.mkdirSync(dirB)
+    fs.writeFileSync(path.join(dirA, 'fast.json'), '{}')
+    fs.writeFileSync(path.join(dirB, 'review.json'), '{}')
+    const moduleUrl = pathToFileURL(path.join(path.dirname(fileURLToPath(new URL('../index.js', import.meta.url))), 'index.js')).href
+    const code = `import { resolveProfileConfigPath } from ${JSON.stringify(moduleUrl)}; const r = resolveProfileConfigPath(); process.stdout.write(r.status + ' ' + (r.file || ''))`
+    const run = (profile, profiles) => execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+      env: { ...process.env, MODEL_ROUTER_PROFILE: profile, MODEL_ROUTER_PROFILES: profiles },
+      encoding: 'utf8',
+    })
+    const a = run('fast', dirA)
+    const b = run('review', dirB)
+    assert.equal(a, `ok ${path.join(dirA, 'fast.json')}`)
+    assert.equal(b, `ok ${path.join(dirB, 'review.json')}`)
+    assert.notEqual(a, b)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
