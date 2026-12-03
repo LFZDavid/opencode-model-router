@@ -97,7 +97,7 @@ Target tree under the OpenCode config directory:
 Create the directories:
 
 ```bash
-CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+CONFIG="$HOME/.config/opencode"
 mkdir -p "$CONFIG/model-router.profiles"
 ```
 
@@ -260,6 +260,9 @@ scripts/router-profile.sh --check    # 0 valid, 1 missing ref, 2 catalogue unava
 `show` and `--check` operate on the **merged** config (base under profile), so the effective
 `baseUrl`, `categories`, and `rules` are what the plugin will use.
 
+> 💡 On a `github:` install (`scripts/` is not shipped), use the native `model_router_profile`
+> tool instead of the script: `action=ls`, `action=switch name=<slug>`, `action=show`.
+
 If a regular file already sits at `model-router.config.json`, activation refuses to replace
 it; pass `--force` to overwrite it with the symlink:
 
@@ -326,6 +329,14 @@ Add a second profile (another provider, plan or budget) next to the first, then 
 scripts/router-profile.sh <slug-b>        # repoints the symlink
 scripts/router-profile.sh ls              # * now marks <slug-b>
 scripts/router-profile.sh --check
+```
+
+No package checkout, or a `github:` install? Use the native tool instead:
+
+```
+model_router_profile action=switch name=<slug-b>
+model_router_profile action=ls
+model_router_profile action=show
 ```
 
 **No restart needed.** The plugin re-reads the active config on every delegation, so the new

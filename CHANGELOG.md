@@ -9,6 +9,12 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 - `scripts/ocp <profile> [args...]` wrapper: forwards a trailing `.json`, requires `--standalone` (a shared OpenCode service reuses its first launch environment), refuses a blank profile or `--server` with exit code 64, and exports `MODEL_ROUTER_PROFILE` for that process only.
 - Safe name validation (no `/`, `\`, `.`/`..`, absolute paths) and fail-open handling: unknown profile → warning + global fallback; invalid profile JSON → warning with path + no routing; warnings emitted once per activation and `profile:` recorded in the debug log.
 - Docs: README "Profile per launch", `docs/CONFIGURATION.md` file resolution, and tests for precedence, fallbacks, warnings-once and process isolation.
+- Native `model_router_profile` tool (`ls` / `switch` / `show`) registered via `ctx.tool.transform` + `editor.add`, so profiles can be switched from inside OpenCode without the `scripts/router-profile.sh` checkout (unavailable on `github:` installs) and without a restart.
+- Exported helpers `profilesDir`, `listProfiles`, `activateProfile`, `showProfile` (JS port of the script, `configPath` as a parameter).
+
+### Security
+- `switch` constrains the symlink target to the profiles directory (a profile symlink escaping it is refused), uses a unique temp symlink + `renameSync` for an atomic swap, keeps a `.bak` backup when `force` replaces a regular file, and rejects path-traversal names.
+- `show` returns only real path, `baseUrl`, `defaultCategory`, category names and `dryRun` — never `classification.auth` or tokens.
 
 ## [0.3.4]
 

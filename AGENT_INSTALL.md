@@ -200,7 +200,7 @@ chmod 600 "$CONFIG_DIR/model-router.config.json"
 To keep several configs, store each one as a profile in `~/.config/opencode/model-router.profiles/<name>.json` and use `scripts/router-profile.sh` from the package checkout:
 
 ```bash
-PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+PROFILES="$HOME/.config/opencode/model-router.profiles"
 mkdir -p "$PROFILES"
 cp "$CONFIG_DIR/model-router.config.json" "$PROFILES/work.json"
 scripts/router-profile.sh ls        # * marks the active profile
@@ -210,6 +210,8 @@ scripts/router-profile.sh --check   # 0 valid, 1 missing ref, 2 no catalogue
 
 The plugin re-reads the config on every delegation, so no restart is needed. **Profiles are private (URLs, secret paths) and live outside the repository — never commit them.** Override locations with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG`.
 
+A `github:` install does not ship `scripts/`. Use the native tool instead (`action=ls`, `action=switch name=<slug>`, `action=show`); it applies the same precedence, refuses a regular file at the target path unless `force=true`, and `show` never returns auth/token fields.
+
 ### 3.6 Recommended: base + profile (`extends`)
 
 For a full placeholder-only walkthrough (prerequisites, base file, first profile, activation, verification, switching, troubleshooting), see [`docs/GUIDE.md`](docs/GUIDE.md).
@@ -217,7 +219,7 @@ For a full placeholder-only walkthrough (prerequisites, base file, first profile
 Recommended when you run **several machines or several Laya servers**: keep the infrastructure once per host and switch only the distribution. Ships as [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) (placeholders only). Store a base next to the profiles and let each profile inherit it:
 
 ```bash
-PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+PROFILES="$HOME/.config/opencode/model-router.profiles"
 BASE="$(dirname "$PROFILES")/router.base.json"
 cp "$CONFIG_DIR/model-router.config.json" "$BASE"   # base: classification/audit/debug
 # remove categories/rules from $BASE, then in each profile add:
