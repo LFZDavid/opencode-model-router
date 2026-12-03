@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.3.0]
+
+### Added
+- `extends` / profile inheritance: a profile can carry only its distribution and inherit the infrastructure from a base file. The path resolves relative to the declaring file (with `~/` and `{env:VAR}`), chains up to depth 3, arrays are replaced, and cycles/missing bases fail open. `scripts/router-profile.sh` uses the merged config for `ls`/`show`/`--check`.
+
 ## [0.2.9]
 
 ### Added

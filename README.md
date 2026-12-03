@@ -161,6 +161,33 @@ scripts/router-profile.sh --check        # validate every ref against the live c
 
 > ⚠️ Profiles hold private URLs and may reference secret paths. They live outside this repository — **never commit them**. Only the script and its documentation are versioned.
 
+## Profile inheritance (`extends`)
+
+A profile can carry only the distribution (`categories`, `rules`, `defaultCategory`) and inherit the infrastructure (`classification`, `audit`, `debug`) from a base file. `extends` is a string path resolved relative to the file that declares it; a leading `~/` and `{env:VAR}` are expanded.
+
+Base `~/.config/opencode/router.base.json`:
+
+```json
+{
+  "classification": { "provider": "laya", "baseUrl": "https://laya.example.com", "path": "/v1/systemone" },
+  "audit": { "enabled": true, "path": "audit.jsonl" }
+}
+```
+
+Profile `~/.config/opencode/model-router.profiles/work.json`:
+
+```json
+{
+  "extends": "../router.base.json",
+  "categories": {
+    "code": { "balanced": ["p/sonnet"] },
+    "default": { "balanced": ["p/haiku"] }
+  }
+}
+```
+
+Merge rules: the base is loaded first, then the current file overrides it, recursively on objects. Arrays are **replaced**, never concatenated (the profile's `categories.code.balanced` replaces the base list). `extends` itself is removed from the effective config. Chains are allowed up to depth 3. A cycle (detected on real paths), an over-deep chain, or a missing/invalid base logs `extends error: …` and keeps the current file's own config — never throws. The `loaded:` debug summary reports `extends=<resolved path|none>`.
+
 ## Hosted Laya example
 
 Keep the credential outside `opencode.json`; see [Authentication](docs/authentication.md).

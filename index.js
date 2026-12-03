@@ -18,6 +18,9 @@ const LOCAL_CONFIG_PATH = path.join(MODULE_DIR, 'config.local.json')
 const USER_CONFIG_FILE = path.join('opencode', 'model-router.config.json')
 const TARGET_TOOLS = new Set(['subagent', 'task'])
 const LEVELS = ['economy', 'balanced', 'premium']
+const MAX_EXTENDS_DEPTH = 3
+// Non-JSON metadata slot: invisible to serialization, travels through object spread.
+const EXTENDS_META = Symbol('modelRouterExtends')
 
 let define = (plugin) => plugin
 let Effect = {
@@ -103,18 +106,102 @@ export function resolveConfigPath(optionConfigPath) {
   })
 }
 
-/** Read + env-expand the resolved config file. Returns null on missing/invalid file. */
-/**
- * Reads, JSON-parses and `{env:VAR}`-expands the config file.
- * @param {string} [configPath] file to read.
- * @returns {object|null} config object, or null if missing/invalid JSON.
- */
-export function loadConfig(configPath = resolveConfigPath()) {
+/** Log an `extends` failure to stderr without ever throwing (fail-open). */
+function extendsError(message) {
   try {
-    return expandEnv(JSON.parse(fs.readFileSync(path.resolve(configPath), 'utf8')))
+    process.stderr.write(`[opencode-model-router] extends error: ${message}\n`)
+  } catch { /* logging never blocks */ }
+}
+
+/** Expand a leading `~/` (or sole `~`) against the home directory. */
+function expandHome(p) {
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+/**
+ * Resolve an `extends` value relative to the file declaring it.
+ * `{env:VAR}` is expanded first, then a leading `~/`.
+ * @param {string} value raw `extends` string.
+ * @param {string} configPath file containing `extends`.
+ * @returns {string} absolute path.
+ */
+export function resolveExtendsPath(value, configPath) {
+  const expanded = expandHome(expandEnv(String(value)))
+  return path.isAbsolute(expanded) ? expanded : path.resolve(path.dirname(configPath), expanded)
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+/**
+ * Deep-merge `override` onto `base`: objects recurse, arrays and primitives are replaced.
+ * @param {object} base lower-priority object.
+ * @param {object} override higher-priority object.
+ * @returns {object} merged copy.
+ */
+export function mergeConfig(base, override) {
+  if (!isPlainObject(base)) return override
+  if (!isPlainObject(override)) return override
+  const out = { ...base }
+  for (const [key, value] of Object.entries(override)) {
+    out[key] = isPlainObject(value) && isPlainObject(base[key]) ? mergeConfig(base[key], value) : value
+  }
+  return out
+}
+
+function loadConfigInternal(configPath, depth, seen) {
+  const abs = path.resolve(configPath)
+  let parsed
+  try {
+    parsed = JSON.parse(fs.readFileSync(abs, 'utf8'))
   } catch {
     return null
   }
+  const config = expandEnv(parsed)
+  let real = abs
+  try { real = fs.realpathSync(abs) } catch { /* keep abs */ }
+  const nextSeen = new Set(seen)
+  nextSeen.add(real)
+
+  if (typeof config.extends === 'string' && config.extends.trim()) {
+    const resolved = resolveExtendsPath(config.extends.trim(), abs)
+    let baseReal = resolved
+    try { baseReal = fs.realpathSync(resolved) } catch { /* missing base handled below */ }
+    if (depth >= MAX_EXTENDS_DEPTH) {
+      extendsError(`max depth ${MAX_EXTENDS_DEPTH} exceeded at ${abs} -> ${resolved}`)
+    } else if (nextSeen.has(baseReal)) {
+      extendsError(`cycle detected at ${abs} -> ${resolved}`)
+    } else {
+      const base = loadConfigInternal(resolved, depth + 1, nextSeen)
+      if (!base) {
+        extendsError(`base not found or invalid: ${resolved}`)
+      } else {
+        const merged = mergeConfig(base, config)
+        delete merged.extends
+        merged[EXTENDS_META] = { path: resolved }
+        return merged
+      }
+    }
+  }
+
+  // No `extends`, or a failed one: keep the current file's own config only.
+  const own = { ...config }
+  delete own.extends
+  own[EXTENDS_META] = { path: null }
+  return own
+}
+
+/**
+ * Reads, JSON-parses, `{env:VAR}`-expands and resolves `extends` inheritance.
+ * Fail-open: a missing/invalid file or broken `extends` never throws.
+ * @param {string} [configPath] file to read.
+ * @returns {object|null} merged config object, or null if the file is missing/invalid JSON.
+ */
+export function loadConfig(configPath = resolveConfigPath()) {
+  return loadConfigInternal(configPath, 0, new Set())
 }
 
 /** Overlay supported plugin options without replacing unrelated config. */
@@ -839,10 +926,11 @@ function debugSummary(configPath, config, registry, tokenSource, state) {
   const unknownPart = unknown === null
     ? ''
     : ` unknown=[${unknown.slice(0, 10).join(', ')}${unknown.length > 10 ? ` +${unknown.length - 10}` : ''}]`
+  const extendsPath = config[EXTENDS_META]?.path || 'none'
   debugLog(
     configPath,
     config,
-    `loaded: config=${path.resolve(configPath)} enabled=${config.enabled !== false} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
+    `loaded: config=${path.resolve(configPath)} enabled=${config.enabled !== false} extends=${extendsPath} categories=[${cats}] default=${config.defaultCategory || 'default'} ` +
       `baseUrl=${config.classification?.baseUrl || '-'} token=${tokenSource || 'none'} audit=${config.audit?.path || '-'} dryRun=${dryRunOn(config)}${unknownPart}`,
   )
 }

@@ -168,6 +168,147 @@ test('loadConfig: reads and expands config file', () => {
   assert.equal(config.categories.default.balanced[0], 'p/haiku')
 })
 
+// 7b. extends: profile distribution inherits base infrastructure (real files in /tmp/opencode)
+function extendsDir(prefix) {
+  return fs.mkdtempSync(path.join('/tmp/opencode', prefix))
+}
+
+test('loadConfig extends: merges base infra with profile categories', () => {
+  const dir = extendsDir('router-extends-merge-')
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(dir, 'profile.json')
+  fs.writeFileSync(base, JSON.stringify({ classification: { baseUrl: 'https://base.test' }, audit: { path: 'a.log' } }))
+  fs.writeFileSync(profile, JSON.stringify({ extends: './base.json', categories: { default: { balanced: ['p/haiku'] } } }))
+  try {
+    const config = loadConfig(profile)
+    assert.equal(config.classification.baseUrl, 'https://base.test')
+    assert.equal(config.audit.path, 'a.log')
+    assert.deepEqual(config.categories, { default: { balanced: ['p/haiku'] } })
+    assert.equal(config.extends, undefined)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: arrays are replaced, not concatenated', () => {
+  const dir = extendsDir('router-extends-array-')
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(dir, 'profile.json')
+  fs.writeFileSync(base, JSON.stringify({
+    categories: { default: { balanced: ['p/sonnet', 'p/opus'] } },
+  }))
+  fs.writeFileSync(profile, JSON.stringify({
+    extends: './base.json',
+    categories: { default: { balanced: ['p/haiku'] } },
+  }))
+  try {
+    const config = loadConfig(profile)
+    assert.deepEqual(config.categories.default.balanced, ['p/haiku'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: absent keeps the file unchanged', () => {
+  const dir = extendsDir('router-extends-none-')
+  const file = path.join(dir, 'config.json')
+  fs.writeFileSync(file, JSON.stringify({
+    enabled: true,
+    categories: { default: { balanced: ['p/haiku'] } },
+  }))
+  try {
+    const config = loadConfig(file)
+    assert.equal(config.enabled, true)
+    assert.deepEqual(config.categories.default.balanced, ['p/haiku'])
+    assert.equal('extends' in config, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: cycle A→B→A is fail-open, local config kept', () => {
+  const dir = extendsDir('router-extends-cycle-')
+  const a = path.join(dir, 'a.json')
+  const b = path.join(dir, 'b.json')
+  fs.writeFileSync(a, JSON.stringify({
+    extends: './b.json', marker: 'a', categories: { default: { balanced: ['p/haiku'] } },
+  }))
+  fs.writeFileSync(b, JSON.stringify({ extends: './a.json', markerB: 'b' }))
+  try {
+    const config = loadConfig(a)
+    assert.equal(config.marker, 'a')
+    assert.deepEqual(config.categories.default.balanced, ['p/haiku'])
+    assert.equal(config.extends, undefined)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: missing base is fail-open', () => {
+  const dir = extendsDir('router-extends-missing-')
+  const profile = path.join(dir, 'profile.json')
+  fs.writeFileSync(profile, JSON.stringify({
+    extends: './does-not-exist.json',
+    marker: 'profile',
+    categories: { default: { balanced: ['p/haiku'] } },
+  }))
+  try {
+    const config = loadConfig(profile)
+    assert.equal(config.marker, 'profile')
+    assert.deepEqual(config.categories.default.balanced, ['p/haiku'])
+    assert.equal(config.extends, undefined)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: ../ resolves relative to the declaring file', () => {
+  const dir = extendsDir('router-extends-rel-')
+  const sub = path.join(dir, 'sub')
+  fs.mkdirSync(sub)
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(sub, 'profile.json')
+  fs.writeFileSync(base, JSON.stringify({ classification: { baseUrl: 'https://up.test' } }))
+  fs.writeFileSync(profile, JSON.stringify({ extends: '../base.json', marker: 'profile' }))
+  try {
+    const config = loadConfig(profile)
+    assert.equal(config.classification.baseUrl, 'https://up.test')
+    assert.equal(config.marker, 'profile')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('ModelRouterPlugin: loaded summary reports the resolved extends path', async () => {
+  const dir = extendsDir('router-extends-summary-')
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(dir, 'profile.json')
+  const debugPath = path.join(dir, 'debug.log')
+  fs.writeFileSync(base, JSON.stringify({
+    classification: { provider: 'laya', baseUrl: 'https://base.test', cacheTtlMs: 0, auth: { type: 'none' } },
+  }))
+  fs.writeFileSync(profile, JSON.stringify({
+    extends: './base.json',
+    categories: { default: { balanced: ['p/haiku'] } },
+    debug: { enabled: true, path: debugPath },
+  }))
+  try {
+    let beforeHook
+    const ctx = {
+      options: { configPath: profile },
+      model: { list: () => [] },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'extends summary probe' } })
+    const line = fs.readFileSync(debugPath, 'utf8').split('\n').find((l) => l.includes('loaded:'))
+    assert.ok(line, 'loaded: line present')
+    assert.ok(line.includes(`extends=${base}`), `summary contains extends=${base}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 8. plugin option configPath overrides env, local, and default resolution
 await testAsync('ModelRouterPlugin: options.configPath has highest precedence', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-options-'))

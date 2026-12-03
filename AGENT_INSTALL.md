@@ -210,6 +210,20 @@ scripts/router-profile.sh --check   # 0 valid, 1 missing ref, 2 no catalogue
 
 The plugin re-reads the config on every delegation, so no restart is needed. **Profiles are private (URLs, secret paths) and live outside the repository — never commit them.** Override locations with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG`.
 
+### 3.6 Recommended: base + profile (`extends`)
+
+Keep the infrastructure once and switch only the distribution. Store a base next to the profiles and let each profile inherit it:
+
+```bash
+PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+BASE="$(dirname "$PROFILES")/router.base.json"
+cp "$CONFIG_DIR/model-router.config.json" "$BASE"   # base: classification/audit/debug
+# remove categories/rules from $BASE, then in each profile add:
+#   "extends": "../router.base.json"
+```
+
+The plugin resolves `extends` relative to the profile, merges the base underneath (objects recursive, **arrays replaced**), follows chains up to depth 3 and fails open (keeps the profile alone) on a cycle or a missing base. `scripts/router-profile.sh ls`, `show` and `--check` operate on the merged config.
+
 ---
 
 ## 4. Laya authentication

@@ -32,6 +32,13 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 
 ## Top-level keys
 
+### `extends`
+- Type: string (path). Default: none.
+- Effect: loads a base config and merges it underneath the current file, so a profile can keep only its distribution. The path is resolved relative to the declaring file; a leading `~/` and `{env:VAR}` are expanded. The base may itself use `extends` (chains allowed up to depth 3).
+- Merge: recursive on objects; **arrays are replaced** (no concatenation); the current file wins. `extends` is removed from the effective config.
+- Failure: a cycle (detected on `fs.realpathSync` paths), a chain deeper than 3, or a missing/invalid base logs `extends error: …` and returns the current file's config without the base (fail-open, never throws).
+- Example: `"extends": "./router.base.json"`
+
 ### `enabled`
 - Type: boolean. Default: `true` (any value other than `false` keeps routing on).
 - Effect: `false` disables the plugin: no decision, no `input.model` change, no audit or debug write.

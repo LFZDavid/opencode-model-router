@@ -22,6 +22,10 @@ Paths:
   profiles  ${MODEL_ROUTER_PROFILES:-$HOME/.config/opencode/model-router.profiles}
   target    ${MODEL_ROUTER_CONFIG:-$HOME/.config/opencode/model-router.config.json}
 
+Inheritance:
+  A profile may set "extends": "base.json" (relative, or ~/...). Base is deep-merged
+  underneath the profile; arrays are replaced. Effective config is used by show/--check.
+
 Exit codes:
   0 ok   1 invalid/missing ref   2 registry unavailable   64 usage error
 EOF
@@ -29,8 +33,36 @@ EOF
 
 die() { printf 'router-profile: %s\n' "$*" >&2; exit 1; }
 
+# Resolve an `extends` value: leading ~/ → $HOME, relative → profile directory.
+resolve_extends_path() {
+  local value="$1" file="$2"
+  if [[ "$value" == '~'* ]]; then
+    value="$HOME${value:1}"
+  fi
+  if [[ "$value" != /* ]]; then
+    value="$(dirname "$file")/$value"
+  fi
+  realpath -m -- "$value" 2>/dev/null || printf '%s\n' "$value"
+}
+
+# Print the effective config: profile merged over its `extends` base when present.
+# Usage: merged_config [profile-file] (default: active TARGET).
+merged_config() {
+  local file="${1:-$TARGET}" real extends base
+  [[ -e "$file" ]] || return 1
+  real="$(readlink -f "$file")" || real="$file"
+  extends="$(jq -r '.extends // empty' "$real" 2>/dev/null || true)"
+  if [[ -z "$extends" ]]; then
+    jq . "$real"
+    return 0
+  fi
+  base="$(resolve_extends_path "$extends" "$real")"
+  [[ -f "$base" ]] || return 1
+  jq -s '.[0] * .[1]' "$base" "$real"
+}
+
 list_profiles() {
-  local active='' f name base cats
+  local active='' f name base cats merged
   [[ -L "$TARGET" ]] && active="$(readlink -f "$TARGET" || true)"
   shopt -s nullglob
   local files=("$PROFILES_DIR"/*.json)
@@ -41,8 +73,13 @@ list_profiles() {
   fi
   for f in "${files[@]}"; do
     name="$(basename "$f" .json)"
-    base="$(jq -r '.classification.baseUrl // "-"' "$f" 2>/dev/null || printf '?')"
-    cats="$(jq -r '(.categories // {}) | length' "$f" 2>/dev/null || printf '?')"
+    if merged="$(merged_config "$f")"; then
+      base="$(jq -r '.classification.baseUrl // "-"' <<<"$merged" 2>/dev/null || printf '?')"
+      cats="$(jq -r '(.categories // {}) | length' <<<"$merged" 2>/dev/null || printf '?')"
+    else
+      base='extends?'
+      cats='?'
+    fi
     if [[ -n "$active" && "$(readlink -f "$f")" == "$active" ]]; then
       printf '* %-20s %s  categories=%s\n' "$name" "$base" "$cats"
     else
@@ -70,7 +107,7 @@ activate() {
   [[ -e "$TARGET" && ! -L "$TARGET" ]] && rm -f "$TARGET"
   ln -sfn "$(readlink -f "$file")" "$TARGET"
 
-  base="$(jq -r '.classification.baseUrl // "-"' "$TARGET")"
+  base="$(merged_config | jq -r '.classification.baseUrl // "-"' 2>/dev/null || printf '%s' '-')"
   printf 'active profile: %s\n' "$name"
   printf 'config: %s -> %s\n' "$TARGET" "$(readlink -f "$TARGET")"
   printf 'baseUrl: %s\n' "$base"
@@ -82,7 +119,7 @@ show_active() {
   real="$(readlink -f "$TARGET")"
   printf 'config: %s\n' "$TARGET"
   printf 'profile: %s\n' "$real"
-  jq '{baseUrl:.classification.baseUrl, categories:(.categories|keys), dryRun:.debug.dryRun}' "$real"
+  merged_config | jq '{baseUrl:.classification.baseUrl, categories:(.categories|keys), dryRun:.debug.dryRun}'
 }
 
 catalogue() {
@@ -94,9 +131,9 @@ catalogue() {
 }
 
 check_refs() {
-  local real ref base variant provider model entry variants bad=0 found
+  local ref base variant provider model entry variants bad=0 found merged
   [[ -e "$TARGET" ]] || die "no active config at $TARGET"
-  real="$(readlink -f "$TARGET")"
+  merged="$(merged_config)" || die "cannot resolve active config (missing extends base?)"
 
   local raw
   raw="$(catalogue)" || { printf 'catalogue unavailable (opencode api GET /api/model)\n' >&2; exit 2; }
@@ -128,7 +165,7 @@ check_refs() {
         bad=$((bad + 1))
       fi
     fi
-  done < <(jq -r '.categories // {} | .[][]? | .[]? | select(type == "string")' "$real" | sort -u)
+  done < <(jq -r '.categories // {} | .[][]? | .[]? | select(type == "string")' <<<"$merged" | sort -u)
 
   if ((bad > 0)); then
     printf '%d invalid ref(s)\n' "$bad" >&2
