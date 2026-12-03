@@ -40,7 +40,7 @@
       "path": "/v1/chat/completions",
       "model": "your-provider/small-classifier",
       "timeoutMs": 1500,
-      "maxTokens": 60,
+      "maxTokens": 300,
       "temperature": 0,
       "auth": { "type": "integration", "integrationID": "opencode" },
       "headers": {}

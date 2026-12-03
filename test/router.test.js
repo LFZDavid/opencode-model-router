@@ -1309,4 +1309,54 @@ await testAsync('callFallback: non-JSON body logs invalid json', async () => {
   }
 })
 
+// fallback body: default max_tokens is 200; explicit maxTokens is forwarded.
+await testAsync('callFallback: default max_tokens is 200', async () => {
+  const originalFetch = globalThis.fetch
+  let body
+  try {
+    globalThis.fetch = async (_url, options) => {
+      body = JSON.parse(options.body)
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"category":"code"}' } }] }) }
+    }
+    const config = baseConfig({
+      classification: {
+        provider: 'laya', cacheTtlMs: 0,
+        fallback: { enabled: true, baseUrl: 'https://fallback-maxtokens.test', model: 'small', auth: { type: 'none' } },
+      },
+    })
+    const classify = makeClassifier(config, { ok: false, token: null, source: 'none' }, () => {})
+    const res = await classify('default max tokens probe')
+    assert.equal(body.max_tokens, 200)
+    assert.equal(res.category, 'code')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await testAsync('callFallback: explicit maxTokens is forwarded', async () => {
+  const originalFetch = globalThis.fetch
+  let body
+  try {
+    globalThis.fetch = async (_url, options) => {
+      body = JSON.parse(options.body)
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"category":"code"}' } }] }) }
+    }
+    const config = baseConfig({
+      classification: {
+        provider: 'laya', cacheTtlMs: 0,
+        fallback: {
+          enabled: true, baseUrl: 'https://fallback-maxtokens-custom.test', model: 'small',
+          maxTokens: 321, auth: { type: 'none' },
+        },
+      },
+    })
+    const classify = makeClassifier(config, { ok: false, token: null, source: 'none' }, () => {})
+    const res = await classify('custom max tokens probe')
+    assert.equal(body.max_tokens, 321)
+    assert.equal(res.category, 'code')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)

@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.6]
+
+### Fixed
+- Fallback `maxTokens` headroom for reasoning models: the default is now 200 (shipped example `config.json`: 300). A tight budget was consumed by `reasoning_content`, leaving `content` empty with `finish_reason=length`.
+
 ## [0.2.5]
 
 ### Fixed

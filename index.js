@@ -681,7 +681,7 @@ async function callFallback(config, prompt, log, ctx) {
           },
           { role: 'user', content: String(prompt ?? '').slice(0, 2000) },
         ],
-        max_tokens: Number(f.maxTokens ?? 60),
+        max_tokens: Number(f.maxTokens ?? 200),
         temperature: Number(f.temperature ?? 0),
         response_format: { type: 'json_object' },
       }),

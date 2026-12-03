@@ -97,6 +97,8 @@ is resolved by OpenCode at runtime, so no secret is duplicated into the config.
 Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 `auth.type: "integration"` → none.
 
+> ⚠️ Reasoning models need headroom: set `fallback.maxTokens` to 300 or more. A tight budget is consumed by `reasoning_content`, leaving `content` empty with `finish_reason=length`.
+
 ### Alternative configuration
 
 - **Explicit file** — `{"plugins": [{"package": "github:LFZDavid/opencode-model-router#main", "options": {"configPath": "~/.config/opencode/router.json"}}]}` (`{file:...}` expansion applies to options).

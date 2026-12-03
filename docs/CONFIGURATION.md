@@ -144,7 +144,7 @@ OpenAI-compatible light classifier. Runs **only** when `provider` is `laya` and 
 | `path` | string | `/v1/chat/completions` | appended to `baseUrl` |
 | `model` | string | none | required model id sent in the body |
 | `timeoutMs` | number | `1500` | request timeout |
-| `maxTokens` | number | `60` | `max_tokens` |
+| `maxTokens` | number | `200` | `max_tokens` |
 | `temperature` | number | `0` | `temperature` |
 | `auth` | object | none | independent auth for the fallback call; same shape as `classification.auth` (`type`, `tokenFile`, `tokenEnv`, `integrationID`, `headers`, `headerName`). It never inherits the Laya token, and a failing `tokenFile` falls back to this object's own `tokenEnv` then `integration` |
 | `headers` | object | none | extra request headers merged into the fallback call; empty values never overwrite an existing header such as `Authorization` |
@@ -153,11 +153,13 @@ Example:
 ```json
 "fallback": {
   "enabled": true, "baseUrl": "https://api.example.com", "path": "/v1/chat/completions",
-  "model": "small-classifier", "timeoutMs": 1500, "maxTokens": 60, "temperature": 0,
+  "model": "small-classifier", "timeoutMs": 1500, "maxTokens": 300, "temperature": 0,
   "auth": { "type": "integration", "integrationID": "opencode" },
   "headers": { "x-opencode-session": "classifier" }
 }
 ```
+
+> ⚠️ Note: reasoning models need headroom — set `maxTokens` to 300 or more. A tight budget is consumed by `reasoning_content`, leaving `content` empty with `finish_reason=length`.
 
 > ⚠️ Note: `fallback.auth` is resolved independently. It never inherits the Laya token from `classification.auth` or `options.token`, so a third-party endpoint only receives a credential declared on the fallback itself.
 

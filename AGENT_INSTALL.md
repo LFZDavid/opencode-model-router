@@ -222,6 +222,7 @@ Edit `"$CONFIG_DIR/model-router.config.json"`:
 - `path`: keep `"/v1/systemone"` unless the server says otherwise.
 - `timeoutMs`: 5000 is the shipped value; raise to `8000` on a slow link.
 - `provider` must be exactly `"laya"`, otherwise Laya and the fallback classifier are both skipped.
+- Fallback `maxTokens`: reasoning models need headroom — use 300 or more. A tight budget is consumed by `reasoning_content`, leaving `content` empty with `finish_reason=length`.
 
 Auth, pick **one** — precedence is `options.token` → `auth.tokenFile` → `auth.tokenEnv` → none:
 
