@@ -139,6 +139,28 @@ Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 - **Local clone** — add `/absolute/path/opencode-model-router` as a plugin and edit `config.local.json` or `config.json` in that directory.
 - **Hosted Laya** — see the example below (add `baseUrl`, `path` and `token` options; keep the credential outside `opencode.json`).
 
+## Switching configurations
+
+Keep several configs (for example one per Laya endpoint or per machine) as profiles outside the repository, then switch without editing `opencode.json` or restarting OpenCode. The plugin re-reads the active config on every delegation, so a switch takes effect immediately.
+
+```bash
+PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+mkdir -p "$PROFILES"
+cp /path/to/opencode-model-router/config.json "$PROFILES/work.json"
+cp /path/to/opencode-model-router/config.json "$PROFILES/home.json"
+$EDITOR "$PROFILES/work.json"   # set its baseUrl, refs and token path
+$EDITOR "$PROFILES/home.json"
+
+scripts/router-profile.sh ls             # list profiles, * marks the active one
+scripts/router-profile.sh work           # symlink work.json to the active config
+scripts/router-profile.sh show           # active real path, baseUrl, categories
+scripts/router-profile.sh --check        # validate every ref against the live catalogue
+```
+
+`--check` exits `0` when all refs exist, `1` when a model or variant is missing, and `2` when the catalogue is unavailable (`opencode api GET /api/model`). If the active config path is a regular file, activation refuses to replace it; pass `--force` to overwrite it with the symlink. Paths can be overridden with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG`.
+
+> ⚠️ Profiles hold private URLs and may reference secret paths. They live outside this repository — **never commit them**. Only the script and its documentation are versioned.
+
 ## Hosted Laya example
 
 Keep the credential outside `opencode.json`; see [Authentication](docs/authentication.md).

@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.8]
+
+### Added
+- `scripts/router-profile.sh`: switch between config profiles stored outside the repository (`ls`, `<name>`, `show`, `--check`, `--force`); the plugin re-reads the active config on each delegation, so no restart is needed.
+- README section "Switching configurations" and an `AGENT_INSTALL.md` reminder: profiles hold private URLs and must never be committed.
+
 ## [0.2.7]
 
 ### Docs

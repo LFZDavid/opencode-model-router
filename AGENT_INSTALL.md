@@ -195,6 +195,21 @@ jq empty "$CONFIG_DIR/model-router.config.json" && echo "CONFIG OK"
 chmod 600 "$CONFIG_DIR/model-router.config.json"
 ```
 
+### 3.5 Switching between configurations (optional)
+
+To keep several configs, store each one as a profile in `~/.config/opencode/model-router.profiles/<name>.json` and use `scripts/router-profile.sh` from the package checkout:
+
+```bash
+PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+mkdir -p "$PROFILES"
+cp "$CONFIG_DIR/model-router.config.json" "$PROFILES/work.json"
+scripts/router-profile.sh ls        # * marks the active profile
+scripts/router-profile.sh work      # symlink it to the active config path
+scripts/router-profile.sh --check   # 0 valid, 1 missing ref, 2 no catalogue
+```
+
+The plugin re-reads the config on every delegation, so no restart is needed. **Profiles are private (URLs, secret paths) and live outside the repository — never commit them.** Override locations with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG`.
+
 ---
 
 ## 4. Laya authentication
