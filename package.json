@@ -10,6 +10,11 @@
     "./package.json": "./package.json"
   },
   "files": ["index.js", "tui.jsx", "sidebar-data.js", "config.json", "README.md", "CHANGELOG.md", "LICENSE", "docs", "examples", "scripts"],
+  "dependencies": {
+    "@opentui/core": "^0.5.10",
+    "@opentui/solid": "^0.5.10",
+    "solid-js": "^1.9.12"
+  },
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.16 <3"
   },

@@ -5,7 +5,7 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 ## [0.5.0]
 
 ### Added
-- TUI sidebar (`./tui` → `tui.jsx`): appends a `sidebar.content` section listing the model-router profiles and the active profile. `active: <name> (launch)` comes from `MODEL_ROUTER_PROFILE`, `active: <name> (global)` from a `model-router.config.json` symlink resolving into the profiles directory, otherwise `active: global`; `no profiles` when the directory is empty. Session sidebar only, no Desktop or home sidebar.
+- TUI sidebar (`./tui` → `tui.jsx`): appends a `sidebar.content` section listing the model-router profiles and the active profile. `active: <name> (launch)` comes from `MODEL_ROUTER_PROFILE`, `active: <name> (global)` from a `model-router.config.json` symlink resolving into the profiles directory, otherwise `active: global`; `no readable profiles` when the directory is empty, unreadable or has no valid entries. Session sidebar only, no Desktop or home sidebar.
 - `sidebar-data.js`: zero-dependency helpers `expandHome`, `profilesDir`, `readProfileNames`, `activeProfile`, shared by the TUI entry and tests.
 - Tests for profile listing (sort/filter), missing directory, `~` expansion, launch name, global symlink detection and the no-profile case.
 
