@@ -163,7 +163,7 @@ scripts/router-profile.sh --check        # validate every ref against the live c
 
 ## Profile inheritance (`extends`)
 
-A profile can carry only the distribution (`categories`, `rules`, `defaultCategory`) and inherit the infrastructure (`classification`, `audit`, `debug`) from a base file. `extends` is a string path resolved relative to the file that declares it; a leading `~/` and `{env:VAR}` are expanded.
+A profile can carry only the distribution (`categories`, `rules`, `defaultCategory`) and inherit the infrastructure (`classification`, `audit`, `debug`) from a base file. `extends` is a string path resolved relative to the **real path of the active config file (symlinks followed)** — when `model-router.config.json` is a symlink into `model-router.profiles/`, a relative `../` resolves from the profile's directory, not the symlink's. A leading `~/` and `{env:VAR}` are expanded.
 
 Base `~/.config/opencode/router.base.json`:
 

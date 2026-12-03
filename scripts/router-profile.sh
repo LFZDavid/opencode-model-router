@@ -33,14 +33,18 @@ EOF
 
 die() { printf 'router-profile: %s\n' "$*" >&2; exit 1; }
 
-# Resolve an `extends` value: leading ~/ → $HOME, relative → profile directory.
+# Resolve an `extends` value: leading ~/ → $HOME, relative → real profile directory.
+# The declaring file is canonicalised first (realpath follows symlinks): the active
+# config is a symlink to the profile, so `../` must resolve from the profile's real
+# location, not from the symlink's directory.
 resolve_extends_path() {
-  local value="$1" file="$2"
+  local value="$1" file="$2" real
+  real="$(realpath -m -- "$file" 2>/dev/null || printf '%s' "$file")"
   if [[ "$value" == '~'* ]]; then
     value="$HOME${value:1}"
   fi
   if [[ "$value" != /* ]]; then
-    value="$(dirname "$file")/$value"
+    value="$(dirname "$real")/$value"
   fi
   realpath -m -- "$value" 2>/dev/null || printf '%s\n' "$value"
 }

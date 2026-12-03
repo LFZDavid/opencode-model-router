@@ -123,8 +123,12 @@ function expandHome(p) {
 /**
  * Resolve an `extends` value relative to the file declaring it.
  * `{env:VAR}` is expanded first, then a leading `~/`.
+ * `configPath` must be the **real** file path (symlinks already followed), so a
+ * relative `extends` resolves from the profile's real directory, not the
+ * symlinked active-config directory. Callers canonicalise with `fs.realpathSync`
+ * before calling this (see `loadConfigInternal`).
  * @param {string} value raw `extends` string.
- * @param {string} configPath file containing `extends`.
+ * @param {string} configPath real path of the file containing `extends`.
  * @returns {string} absolute path.
  */
 export function resolveExtendsPath(value, configPath) {
@@ -161,13 +165,18 @@ function loadConfigInternal(configPath, depth, seen) {
     return null
   }
   const config = expandEnv(parsed)
+  // Canonicalise to the real file path before resolving `extends`: an active
+  // config reached through a symlink (e.g. ~/.config/opencode/model-router.config.json
+  // pointing at model-router.profiles/oc.json) must resolve `../` from the real
+  // profile location, not from the symlink's directory. Falls back to the given
+  // path when realpath is unavailable (missing file, broken symlink).
   let real = abs
-  try { real = fs.realpathSync(abs) } catch { /* keep abs */ }
+  try { real = fs.realpathSync(abs) } catch { /* keep abs (missing/unreadable) */ }
   const nextSeen = new Set(seen)
   nextSeen.add(real)
 
   if (typeof config.extends === 'string' && config.extends.trim()) {
-    const resolved = resolveExtendsPath(config.extends.trim(), abs)
+    const resolved = resolveExtendsPath(config.extends.trim(), real)
     let baseReal = resolved
     try { baseReal = fs.realpathSync(resolved) } catch { /* missing base handled below */ }
     if (depth >= MAX_EXTENDS_DEPTH) {

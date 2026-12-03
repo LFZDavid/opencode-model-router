@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.3.1]
+
+### Fixed
+- `extends` resolution through a symlinked config: the active config path (`~/.config/opencode/model-router.config.json`, a symlink into `model-router.profiles/`) is canonicalised with `fs.realpathSync` before resolving a relative `extends`, so `../model-router.base.json` now resolves from the profile's real directory instead of the symlink's (`~/.config/model-router.base.json`, missing). Cycle detection still keys on real paths. `scripts/router-profile.sh` `resolve_extends_path()` canonicalises the declaring file with `realpath` before resolving `../`, keeping `show`/`--check` correct on symlinked profiles.
+
 ## [0.3.0]
 
 ### Added

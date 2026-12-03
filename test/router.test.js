@@ -279,6 +279,52 @@ test('loadConfig extends: ../ resolves relative to the declaring file', () => {
   }
 })
 
+test('loadConfig extends: ../ resolves from the real path when the active config is a symlink', () => {
+  const dir = extendsDir('router-extends-symlink-')
+  const sub = path.join(dir, 'profiles')
+  fs.mkdirSync(sub)
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(sub, 'oc.json')
+  const active = path.join(dir, 'active.json')
+  fs.writeFileSync(base, JSON.stringify({
+    classification: { baseUrl: 'https://symlink-base.test' },
+    debug: { enabled: true, dryRun: false },
+  }))
+  fs.writeFileSync(profile, JSON.stringify({
+    extends: '../base.json',
+    categories: { default: { balanced: ['p/haiku'] } },
+  }))
+  fs.symlinkSync(profile, active)
+  try {
+    // The symlink lives in `dir`, where `../base.json` would point outside `dir`.
+    // `extends` must resolve from `dir/profiles/oc.json` (the real file) instead.
+    const config = loadConfig(active)
+    assert.equal(config.classification.baseUrl, 'https://symlink-base.test')
+    assert.equal(config.debug.enabled, true)
+    assert.equal(config.debug.dryRun, false)
+    assert.deepEqual(config.categories, { default: { balanced: ['p/haiku'] } })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('loadConfig extends: ../ direct parent dir (non-symlink) still resolves', () => {
+  const dir = extendsDir('router-extends-parent-')
+  const sub = path.join(dir, 'nested')
+  fs.mkdirSync(sub)
+  const base = path.join(dir, 'base.json')
+  const profile = path.join(sub, 'profile.json')
+  fs.writeFileSync(base, JSON.stringify({ audit: { path: 'parent.log' } }))
+  fs.writeFileSync(profile, JSON.stringify({ extends: '../base.json', marker: 'nested' }))
+  try {
+    const config = loadConfig(profile)
+    assert.equal(config.audit.path, 'parent.log')
+    assert.equal(config.marker, 'nested')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await testAsync('ModelRouterPlugin: loaded summary reports the resolved extends path', async () => {
   const dir = extendsDir('router-extends-summary-')
   const base = path.join(dir, 'base.json')

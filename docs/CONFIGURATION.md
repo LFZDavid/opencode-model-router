@@ -34,7 +34,7 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 
 ### `extends`
 - Type: string (path). Default: none.
-- Effect: loads a base config and merges it underneath the current file, so a profile can keep only its distribution. The path is resolved relative to the declaring file; a leading `~/` and `{env:VAR}` are expanded. The base may itself use `extends` (chains allowed up to depth 3).
+- Effect: loads a base config and merges it underneath the current file, so a profile can keep only its distribution. The path is resolved relative to the **real path of the active config file (symlinks followed)**: a symlinked `model-router.config.json` resolves `../` from its target's directory, not the symlink's. A leading `~/` and `{env:VAR}` are expanded. The base may itself use `extends` (chains allowed up to depth 3).
 - Merge: recursive on objects; **arrays are replaced** (no concatenation); the current file wins. `extends` is removed from the effective config.
 - Failure: a cycle (detected on `fs.realpathSync` paths), a chain deeper than 3, or a missing/invalid base logs `extends error: …` and returns the current file's config without the base (fail-open, never throws).
 - Example: `"extends": "./router.base.json"`
