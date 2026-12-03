@@ -13,7 +13,7 @@ First match wins:
 5. `$XDG_CONFIG_HOME/opencode/model-router.config.json` (default `~/.config/opencode/model-router.config.json`) — survives updates
 6. `config.json` next to `index.js` (generic example)
 
-The historical chain (2 → 6) is untouched when `MODEL_ROUTER_PROFILE` is unset. Profiles are normally selected by `scripts/ocp`, which also passes `--standalone` (see README "Profile per launch").
+The historical chain (2 → 6) is untouched when `MODEL_ROUTER_PROFILE` is unset. Profiles are normally selected by `ocp` (a standalone copy of `scripts/ocp`), which also passes `--standalone` (see README "Profile per launch").
 
 Plugin options that also override file keys (applied after loading, see [authentication.md](authentication.md)):
 
