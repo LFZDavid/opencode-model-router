@@ -233,10 +233,32 @@ export function applyOptions(config, options = {}) {
   return { ...config, classification }
 }
 
+/** Escapes a literal string for safe use inside a RegExp. */
+export function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Word-boundary match of `keyword` inside lowercase `text`.
+ * Bounded only at both ends, so multi-word expressions (`capture d'écran`) work.
+ * Falls back to `includes` when the regex cannot be built (unexpected char).
+ * @param {string} text already-lowercased haystack.
+ * @param {string} keyword already-lowercased needle.
+ * @returns {boolean} whether the keyword stands as a whole word.
+ */
+export function keywordMatches(text, keyword) {
+  try {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(keyword)}(?![\\p{L}\\p{N}])`, 'u')
+    return re.test(text)
+  } catch {
+    return text.includes(keyword)
+  }
+}
+
 /** First category whose keyword list appears in the prompt, else null. */
 /**
  * Returns the first category (in object key order) with a keyword found in the prompt.
- * Case-insensitive substring match.
+ * Case-insensitive whole-word match (see `keywordMatches`).
  * @param {string} prompt delegation prompt.
  * @param {Object<string, string[]>} rules `{category: [keywords]}`.
  * @returns {string|null} category name or null.
@@ -246,7 +268,7 @@ export function classifyByRules(prompt, rules) {
   const text = String(prompt).toLowerCase()
   for (const [category, keywords] of Object.entries(rules)) {
     if (!Array.isArray(keywords)) continue
-    if (keywords.some((k) => k && text.includes(String(k).toLowerCase()))) return category
+    if (keywords.some((k) => k && keywordMatches(text, String(k).toLowerCase()))) return category
   }
   return null
 }

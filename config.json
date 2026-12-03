@@ -17,7 +17,7 @@
   "rules": {
     "strong": {
       "vision": ["image", "screenshot", "ocr", "diagram"],
-      "code": ["code", "implement", "refactor", "fix", "test"]
+      "code": ["code", "implement", "refactor", "fix", "test", "tests"]
     },
     "weak": {
       "vision": ["photo", "ui", "mockup"],

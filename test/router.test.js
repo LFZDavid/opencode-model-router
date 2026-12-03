@@ -74,6 +74,39 @@ test('classifyByRules: vision keyword', () => {
   assert.equal(cat, 'vision')
 })
 
+// word-boundary matching: keywords must not match inside larger words
+function boundaryRules() {
+  return {
+    vision: ['image', 'screenshot', 'ocr', 'diagram', "capture d'écran", 'wireframe', 'mockup'],
+    code: ['code', 'implement', 'refactor', 'fix', 'test', 'tests', 'bug', 'function', 'api'],
+  }
+}
+
+test('classifyByRules: keyword does not match inside larger word', () => {
+  const rules = boundaryRules()
+  assert.notEqual(classifyByRules('latest version', rules), 'code')
+  assert.notEqual(classifyByRules('prefix the file', rules), 'code')
+  assert.notEqual(classifyByRules('decode base64', rules), 'code')
+  assert.notEqual(classifyByRules('rapid answer', rules), 'code') // `api` inside `rapid`
+})
+
+test('classifyByRules: whole-word keywords still match', () => {
+  const rules = boundaryRules()
+  assert.equal(classifyByRules('fix the bug', rules), 'code')
+  assert.equal(classifyByRules('run the tests', rules), 'code')
+  assert.equal(classifyByRules('wireframe', rules), 'vision')
+})
+
+test('classifyByRules: multi-word keyword, only extremities bounded', () => {
+  const rules = boundaryRules()
+  assert.equal(classifyByRules("analyse cette capture d'écran", rules), 'vision')
+})
+
+test('classifyByRules: case-insensitive accented keyword', () => {
+  const rules = { code: ['implémente'] }
+  assert.equal(classifyByRules('Implémente une fonction', rules), 'code')
+})
+
 await testAsync('resolveDecision: strong rule picks vision/balanced', async () => {
   const d = await resolveDecision({
     config: baseConfig(),

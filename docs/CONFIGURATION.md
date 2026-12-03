@@ -69,7 +69,7 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 
 ### `rules.strong` / `rules.weak`
 - Type: `{ [category]: string[] }`. Default: none (no rule matching).
-- Effect: first category whose keyword appears in the prompt (case-insensitive substring) wins. Object key order defines priority. `strong` is checked before `weak`; both only after Laya.
+- Effect: first category whose keyword appears in the prompt wins. Keywords match whole words (word boundaries at their extremities, so multi-word expressions work), case-insensitively; accents are not normalized (`implémente` does not match `implemente`). Object key order defines priority. `strong` is checked before `weak`; both only after Laya.
 - Non-array values are ignored.
 - Example:
   ```json

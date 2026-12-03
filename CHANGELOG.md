@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.3.4]
+
+### Fixed
+- Word-boundary keyword matching: `rules` keywords now match whole words only, so `test` no longer matches `latest`, `fix` no longer matches `prefix`, `code` no longer matches `decode`, and `api` no longer matches `rapid`. Multi-word keywords (`capture d'écran`) are bounded only at their extremities; matching stays case-insensitive, with an `includes` fallback if the boundary regex cannot be built.
+
 ## [0.3.3]
 
 ### Docs
