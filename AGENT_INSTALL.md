@@ -212,7 +212,7 @@ The plugin re-reads the config on every delegation, so no restart is needed. **P
 
 ### 3.6 Recommended: base + profile (`extends`)
 
-Keep the infrastructure once and switch only the distribution. Store a base next to the profiles and let each profile inherit it:
+Recommended when you run **several machines or several Laya servers**: keep the infrastructure once per host and switch only the distribution. Ships as [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) (placeholders only). Store a base next to the profiles and let each profile inherit it:
 
 ```bash
 PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"

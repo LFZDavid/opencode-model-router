@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.3.2]
+
+### Docs
+- Document the **base + profiles** layout as the recommended configuration: a per-machine base (`classification`, `audit`, `debug`) inherited by versionable profiles (`categories`, `rules`, `defaultCategory`) through `extends`. New README section "Recommended layout: base + profiles" (tree, setup commands, no secrets, symlink-real-path resolution, arrays replaced, depth 3), a short "Base + profiles" section in `docs/CONFIGURATION.md`, and an `AGENT_INSTALL.md` recommendation for multi-machine / multiple Laya server setups.
+- Ship `examples/base.example.json` and `examples/profile.example.json` (placeholders only, no real URL or token). Added `examples` to the published `files` list.
+
 ## [0.3.1]
 
 ### Fixed

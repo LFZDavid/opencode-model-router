@@ -139,6 +139,42 @@ Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 - **Local clone** — add `/absolute/path/opencode-model-router` as a plugin and edit `config.local.json` or `config.json` in that directory.
 - **Hosted Laya** — see the example below (add `baseUrl`, `path` and `token` options; keep the credential outside `opencode.json`).
 
+## Recommended layout: base + profiles
+
+Split the configuration in two files: a **base** holding the infrastructure of one machine (Laya URL, auth, audit and debug paths) and **profiles** holding only the model distribution (`categories`, `rules`, `defaultCategory`). The base changes rarely and stays per host; profiles are small and safe to version, so several machines can share the same routing without copying secrets or URLs. The shipped [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) start from placeholders only.
+
+Target tree:
+
+```
+~/.config/opencode/
+├── model-router.base.json          # infra: classification, audit, debug — per machine
+├── model-router.profiles/
+│   ├── work.json                   # distribution + "extends": "../model-router.base.json"
+│   └── home.json
+└── model-router.config.json        # symlink → model-router.profiles/work.json
+```
+
+Set it up:
+
+```bash
+cd /path/to/opencode-model-router   # package checkout
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+mkdir -p "$CONFIG/model-router.profiles"
+cp examples/base.example.json   "$CONFIG/model-router.base.json"
+cp examples/profile.example.json "$CONFIG/model-router.profiles/work.json"
+$EDITOR "$CONFIG/model-router.base.json"      # Laya URL, auth, audit/debug paths
+$EDITOR "$CONFIG/model-router.profiles/work.json"
+# set "extends": "../model-router.base.json" and replace the your-provider/... refs
+
+scripts/router-profile.sh work   # symlink work.json to model-router.config.json
+scripts/router-profile.sh ls     # list profiles, * marks the active one
+scripts/router-profile.sh --check
+```
+
+- **The base is never committed.** It carries the Laya URL, token paths and log locations. Keep it out of any repository, like the profiles.
+- **No secret in a profile.** A profile only holds `provider/model#variant` refs and keywords; credentials stay in the base through `auth.tokenFile`/`auth.tokenEnv`/`integration`.
+- **`extends` is resolved from the real path of the file** (symlinks followed), so a relative `../model-router.base.json` works from `model-router.profiles/` even when `model-router.config.json` is a symlink. Arrays are **replaced**, not concatenated, and chains are limited to depth 3. See [Profile inheritance](#profile-inheritance-extends) for the full merge rules.
+
 ## Switching configurations
 
 Keep several configs (for example one per Laya endpoint or per machine) as profiles outside the repository, then switch without editing `opencode.json` or restarting OpenCode. The plugin re-reads the active config on every delegation, so a switch takes effect immediately.

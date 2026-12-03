@@ -1,0 +1,29 @@
+{
+  "extends": "./base.example.json",
+  "enabled": true,
+  "defaultCategory": "default",
+  "categories": {
+    "code": {
+      "economy": ["your-provider/code-small#low"],
+      "balanced": ["your-provider/code-medium#medium"],
+      "premium": ["your-provider/code-large#high"]
+    },
+    "vision": {
+      "balanced": ["your-provider/vision-model#medium"]
+    },
+    "default": {
+      "balanced": ["your-provider/general-model#medium"]
+    }
+  },
+  "rules": {
+    "strong": {
+      "vision": ["image", "screenshot", "ocr", "diagram"],
+      "code": ["code", "implement", "refactor", "fix", "test"]
+    },
+    "weak": {
+      "vision": ["photo", "ui", "mockup"],
+      "code": ["bug", "function", "script", "api"],
+      "default": ["summarize", "translate", "explain"]
+    }
+  }
+}

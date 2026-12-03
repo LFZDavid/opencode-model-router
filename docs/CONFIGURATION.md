@@ -198,6 +198,16 @@ Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|f
 "debug": { "enabled": true, "verbose": false, "dryRun": false, "path": "debug.log" }
 ```
 
+## Base + profiles
+
+Keep the infrastructure (`classification`, `audit`, `debug`) in a local base file and the distribution (`categories`, `rules`, `defaultCategory`) in profiles that inherit it. See [Recommended layout: base + profiles](../README.md#recommended-layout-base--profiles) for the tree and commands, plus the shipped `examples/base.example.json` and `examples/profile.example.json`.
+
+Three rules:
+
+1. **Base is local and never committed** — it holds the Laya URL and token paths.
+2. **`extends` is relative to the profile's real path** (symlinks followed), not to the symlink location.
+3. **Arrays are replaced**, never concatenated; chains are capped at depth 3.
+
 ## Minimal working example
 
 ```json

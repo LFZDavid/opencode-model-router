@@ -1,0 +1,25 @@
+{
+  "classification": {
+    "provider": "laya",
+    "baseUrl": "https://laya.example.com",
+    "path": "/v1/systemone",
+    "timeoutMs": 5000,
+    "minConfidence": 0.6,
+    "levelMinConfidence": 0.4,
+    "cacheTtlMs": 300000,
+    "auth": { "type": "none" },
+    "fallback": {
+      "enabled": false,
+      "baseUrl": "https://api.example.com",
+      "path": "/v1/chat/completions",
+      "model": "your-provider/small-classifier",
+      "timeoutMs": 1500,
+      "maxTokens": 300,
+      "temperature": 0,
+      "auth": { "type": "none" },
+      "headers": {}
+    }
+  },
+  "audit": { "enabled": true, "path": "audit.jsonl" },
+  "debug": { "enabled": false, "verbose": false, "dryRun": true, "path": "debug.log" }
+}
