@@ -73,6 +73,19 @@ Equivalent CLI form: `opencode plugin add '<spec>'`. GitHub installs are cached 
 
 For a guided, placeholder-only walkthrough (base + profiles, verification, switching), see [`docs/GUIDE.md`](docs/GUIDE.md). For an unattended, step-by-step install performed by an AI agent (diagnostics, duplicate detection, categories, Laya auth, verification, rollback), follow [`AGENT_INSTALL.md`](AGENT_INSTALL.md).
 
+### `ocp` launcher
+
+`ocp` is a standalone script. It needs no clone at runtime: fetch the single file, make it executable, and run it.
+
+```bash
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/LFZDavid/opencode-model-router/master/scripts/ocp \
+  -o ~/.local/bin/ocp
+chmod +x ~/.local/bin/ocp
+```
+
+Pin a tag or a commit SHA instead of `master` for a reproducible install (e.g. `.../v0.4.0/scripts/ocp` or `.../<sha>/scripts/ocp`). From an existing checkout, install the local copy instead: `install -Dm755 scripts/ocp ~/.local/bin/ocp`.
+
 ## Configure
 
 Create `~/.config/opencode/model-router.config.json` (or `$XDG_CONFIG_HOME/opencode/model-router.config.json`): copy the shipped [`config.json`](config.json) and replace the `your-provider/...` refs with your own model refs.
@@ -211,11 +224,11 @@ model_router_profile action=show                    # real path, baseUrl, catego
 
 ## Profile per launch (`MODEL_ROUTER_PROFILE` / `ocp`)
 
-The symlink switch above changes one shared config. To run several profiles **at the same time**, bind a profile to a process instead with `MODEL_ROUTER_PROFILE` and OpenCode's `--standalone` flag. `scripts/ocp` wraps both:
+The symlink switch above changes one shared config. To run several profiles **at the same time**, bind a profile to a process instead with `MODEL_ROUTER_PROFILE` and OpenCode's `--standalone` flag. `ocp` (a standalone copy of `scripts/ocp`) wraps both:
 
 ```bash
-scripts/ocp review             # launch with <profiles>/review.json
-scripts/ocp fast --model ...   # extra arguments are forwarded to opencode
+ocp review             # launch with <profiles>/review.json
+ocp fast --model ...   # extra arguments are forwarded to opencode
 ```
 
 `ocp <name>` resolves `<profilesDir>/<name>.json` (`MODEL_ROUTER_PROFILES`, default `~/.config/opencode/model-router.profiles`), accepts a trailing `.json`, then runs `opencode --standalone` with `MODEL_ROUTER_PROFILE` bound to that process. `--standalone` is mandatory: an already-running shared service reuses the environment of its first launch, so a profile exported in another terminal would be ignored. `ocp` refuses a blank profile and `--server` (exit 64).
@@ -224,11 +237,7 @@ Precedence with a profile: `MODEL_ROUTER_PROFILE` → `options.configPath` → `
 
 Fail-open: a name with `/`, `..`, `.` or any unsafe character is rejected (warning, global config); a valid but missing profile warns and falls back; an existing profile with invalid JSON warns with its path and disables routing for that delegation without crashing. `input.model` still wins over everything.
 
-Put `ocp` on your `PATH`:
-
-```bash
-ln -s "$(pwd)/scripts/ocp" ~/.local/bin/ocp
-```
+`ocp` is installed as a standalone script (see [`Installation`](#ocp-launcher)); no symlink into a checkout is needed. Run `ocp --help` for usage.
 
 ### TUI sidebar
 
