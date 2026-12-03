@@ -212,6 +212,8 @@ The plugin re-reads the config on every delegation, so no restart is needed. **P
 
 ### 3.6 Recommended: base + profile (`extends`)
 
+For a full placeholder-only walkthrough (prerequisites, base file, first profile, activation, verification, switching, troubleshooting), see [`docs/GUIDE.md`](docs/GUIDE.md).
+
 Recommended when you run **several machines or several Laya servers**: keep the infrastructure once per host and switch only the distribution. Ships as [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) (placeholders only). Store a base next to the profiles and let each profile inherit it:
 
 ```bash

@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.3.3]
+
+### Docs
+- Add `docs/GUIDE.md`: placeholder-only step-by-step walkthrough for the recommended base + profiles setup — prerequisites, plugin install, target layout, base file, first profile, activation, verification with `dryRun`, profile switching, multi-machine sharing, and troubleshooting. Linked from `README.md` (Installation and Recommended layout) and `AGENT_INSTALL.md`.
+
 ## [0.3.2]
 
 ### Docs

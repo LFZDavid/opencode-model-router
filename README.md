@@ -71,7 +71,7 @@ Use a directory: a single `.js` file is rejected. `link:` specs are unsupported.
 
 Equivalent CLI form: `opencode plugin add '<spec>'`. GitHub installs are cached under `~/.cache/opencode/npm/`.
 
-For an unattended, step-by-step install performed by an AI agent (diagnostics, duplicate detection, categories, Laya auth, verification, rollback), follow [`AGENT_INSTALL.md`](AGENT_INSTALL.md).
+For a guided, placeholder-only walkthrough (base + profiles, verification, switching), see [`docs/GUIDE.md`](docs/GUIDE.md). For an unattended, step-by-step install performed by an AI agent (diagnostics, duplicate detection, categories, Laya auth, verification, rollback), follow [`AGENT_INSTALL.md`](AGENT_INSTALL.md).
 
 ## Configure
 
@@ -141,7 +141,7 @@ Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 
 ## Recommended layout: base + profiles
 
-Split the configuration in two files: a **base** holding the infrastructure of one machine (Laya URL, auth, audit and debug paths) and **profiles** holding only the model distribution (`categories`, `rules`, `defaultCategory`). The base changes rarely and stays per host; profiles are small and safe to version, so several machines can share the same routing without copying secrets or URLs. The shipped [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) start from placeholders only.
+Split the configuration in two files: a **base** holding the infrastructure of one machine (Laya URL, auth, audit and debug paths) and **profiles** holding only the model distribution (`categories`, `rules`, `defaultCategory`). The base changes rarely and stays per host; profiles are small and safe to version, so several machines can share the same routing without copying secrets or URLs. The shipped [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) start from placeholders only. For the full walkthrough (prerequisites, base, first profile, activation, verification, switching), see [`docs/GUIDE.md`](docs/GUIDE.md).
 
 Target tree:
 
