@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Launch OpenCode bound to a model-router profile for this process only.
+#
+# Why --standalone: an already-running OpenCode service reuses the environment of
+# its first launch, so a profile exported in a second terminal would be ignored.
+# --standalone starts a dedicated process that inherits this environment.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+ocp — run OpenCode with a model-router profile
+
+Usage:
+  ocp <profile> [opencode args...]
+
+The profile is read from ${MODEL_ROUTER_PROFILES:-~/.config/opencode/model-router.profiles}
+as <profile>.json (a trailing .json is accepted). OpenCode is started with
+--standalone so the profile stays bound to this process.
+
+Examples:
+  ocp review
+  ocp fast --model your-provider/your-model
+
+Exit codes:
+  64 usage error (missing/blank profile, --server not allowed)
+EOF
+}
+
+die64() {
+  printf 'ocp: %s\n' "$*" >&2
+  exit 64
+}
+
+if [ "$#" -eq 0 ]; then
+  usage
+  exit 64
+fi
+
+# The shared service would reuse another process's environment: forbid it in
+# every position, including the profile slot, before anything is executed.
+for arg in "$@"; do
+  case "$arg" in
+    --server|--server=*)
+      die64 "--server is not supported with profiles; --standalone (default here) is required"
+      ;;
+  esac
+done
+
+profile="$1"
+shift
+
+# Reject an empty or whitespace-only profile, and anything option-shaped.
+if [ -z "${profile//[[:space:]]/}" ]; then
+  usage
+  exit 64
+fi
+case "$profile" in
+  -*)
+    usage
+    exit 64
+    ;;
+esac
+
+exec env MODEL_ROUTER_PROFILE="$profile" opencode --standalone "$@"

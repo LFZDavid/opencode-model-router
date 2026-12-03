@@ -1,11 +1,11 @@
 {
   "name": "opencode-model-router",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "OpenCode V2 plugin: routes subagent delegations to a model/variant chosen from prompt + Laya classification",
   "type": "module",
   "main": "index.js",
   "exports": "./index.js",
-  "files": ["index.js", "config.json", "README.md", "CHANGELOG.md", "LICENSE", "docs", "examples"],
+  "files": ["index.js", "config.json", "README.md", "CHANGELOG.md", "LICENSE", "docs", "examples", "scripts"],
   "engines": { "node": ">=18" },
   "keywords": ["opencode", "opencode-plugin", "llm-routing", "subagent"],
   "license": "MIT",

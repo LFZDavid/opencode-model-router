@@ -67,11 +67,13 @@ export function userConfigPath() {
 
 /**
  * Pure precedence selector (no filesystem access).
- * First match wins: options.configPath → env config → module local → user config → module default.
- * @param {{optionConfigPath?: string, envConfigPath?: string, localExists?: boolean, localPath?: string, userExists?: boolean, userPath?: string, defaultPath?: string}} args
+ * First match wins: profile → options.configPath → env config → module local → user config → module default.
+ * `profilePath` is expected already validated and existing; when set it always wins.
+ * @param {{profilePath?: string, optionConfigPath?: string, envConfigPath?: string, localExists?: boolean, localPath?: string, userExists?: boolean, userPath?: string, defaultPath?: string}} args
  * @returns {string} selected path.
  */
 export function selectConfigPath({
+  profilePath,
   optionConfigPath,
   envConfigPath,
   localExists,
@@ -80,6 +82,9 @@ export function selectConfigPath({
   userPath = userConfigPath(),
   defaultPath = DEFAULT_CONFIG_PATH,
 }) {
+  if (typeof profilePath === 'string' && profilePath.trim()) {
+    return path.resolve(profilePath.trim())
+  }
   if (typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
     return path.resolve(optionConfigPath.trim())
   }
@@ -91,13 +96,17 @@ export function selectConfigPath({
 
 /**
  * Resolves the config file path. First match wins:
- * options.configPath → MODEL_ROUTER_CONFIG → config.local.json → user config → config.json.
+ * profile → options.configPath → MODEL_ROUTER_CONFIG → config.local.json → user config → config.json.
+ * `profilePath` is only passed by `routeHook` after the profile name validates and the
+ * file exists; otherwise the historical chain is used unchanged.
  * @param {string} [optionConfigPath] value of plugin option `configPath`.
+ * @param {string} [profilePath] validated, existing profile file path.
  * @returns {string} absolute or resolved path to read.
  */
-export function resolveConfigPath(optionConfigPath) {
+export function resolveConfigPath(optionConfigPath, profilePath) {
   const userPath = userConfigPath()
   return selectConfigPath({
+    profilePath,
     optionConfigPath,
     envConfigPath: process.env.MODEL_ROUTER_CONFIG,
     localExists: fs.existsSync(LOCAL_CONFIG_PATH),
@@ -118,6 +127,70 @@ function expandHome(p) {
   if (p === '~') return os.homedir()
   if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2))
   return p
+}
+
+const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/
+const DEFAULT_PROFILES_DIR = path.join('opencode', 'model-router.profiles')
+
+/**
+ * Profiles directory: `MODEL_ROUTER_PROFILES` (trimmed, leading `~/` expanded) or
+ * `~/.config/opencode/model-router.profiles` by default. Aligned with
+ * `scripts/router-profile.sh` so both tools see the same profiles.
+ * @param {object} [env] environment-like object (defaults to `process.env`).
+ * @returns {string} absolute or home-relative profiles directory.
+ */
+export function profilesDir(env = process.env) {
+  const raw = typeof env?.MODEL_ROUTER_PROFILES === 'string' ? env.MODEL_ROUTER_PROFILES.trim() : ''
+  const base = raw ? expandHome(raw) : path.join(os.homedir(), '.config', DEFAULT_PROFILES_DIR)
+  return base
+}
+
+/**
+ * Normalize a profile name: trim, strip a trailing `.json`, then reject traversal
+ * (`/`, `\`, `..`, `.`) and any character outside `[A-Za-z0-9._-]`.
+ * @param {string} name raw profile name from the CLI or `MODEL_ROUTER_PROFILE`.
+ * @returns {string|null} safe name without `.json`, or null when invalid.
+ */
+export function normalizeProfileName(name) {
+  if (typeof name !== 'string') return null
+  let n = name.trim()
+  if (n.toLowerCase().endsWith('.json')) n = n.slice(0, -'.json'.length)
+  if (!n || n === '.' || n === '..') return null
+  if (n.includes('/') || n.includes('\\')) return null
+  if (!PROFILE_NAME_RE.test(n)) return null
+  return n
+}
+
+/**
+ * Safe `<profilesDir>/<name>.json` path. Returns null when the name is invalid.
+ * The name is guaranteed separator-free, so the result never escapes the directory.
+ * @param {string} name raw or normalized profile name.
+ * @param {string} [dir] profiles directory (defaults to `profilesDir()`).
+ * @returns {string|null} absolute profile path, or null.
+ */
+export function profileConfigPath(name, dir = profilesDir()) {
+  const normalized = normalizeProfileName(name)
+  if (!normalized) return null
+  return path.join(dir, `${normalized}.json`)
+}
+
+/**
+ * Resolve the profile requested by `MODEL_ROUTER_PROFILE` without guessing:
+ * - `absent`: variable unset/blank (behaviour identical to previous versions)
+ * - `invalid`: name fails `normalizeProfileName` (traversal, absolute, `.`/`..`)
+ * - `missing`: valid name but no file at `<profilesDir>/<name>.json`
+ * - `ok`: valid name and file exists
+ * @param {object} [env] environment-like object (defaults to `process.env`).
+ * @returns {{status: string, raw?: string, normalized?: string, file?: string}}
+ */
+export function resolveProfileConfigPath(env = process.env) {
+  const raw = env?.MODEL_ROUTER_PROFILE
+  if (typeof raw !== 'string' || !raw.trim()) return { status: 'absent' }
+  const normalized = normalizeProfileName(raw)
+  if (!normalized) return { status: 'invalid', raw }
+  const file = profileConfigPath(normalized, profilesDir(env))
+  if (!file || !fs.existsSync(file)) return { status: 'missing', raw, normalized, file }
+  return { status: 'ok', raw, normalized, file }
 }
 
 /**
@@ -164,6 +237,7 @@ function loadConfigInternal(configPath, depth, seen) {
   } catch {
     return null
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const config = expandEnv(parsed)
   // Canonicalise to the real file path before resolving `extends`: an active
   // config reached through a symlink (e.g. ~/.config/opencode/model-router.config.json
@@ -555,8 +629,8 @@ async function resolveIntegrationToken(ctx, integrationID, log) {
       return null
     }
     const value = await resolveMaybeEffect(connection.resolve(active))
-    const secret = value?.type === 'key' ? value.key : value?.type === 'oauth' ? value.access : ''
-    const token = typeof secret === 'string' ? secret.trim() : ''
+    const resolvedValue = value?.type === 'key' ? value.key : value?.type === 'oauth' ? value.access : ''
+    const token = typeof resolvedValue === 'string' ? resolvedValue.trim() : ''
     if (!token) {
       log?.(`integration credential empty: ${id}`)
       return null
@@ -927,6 +1001,24 @@ function debugLog(configPath, config, msg) {
   appendLine(resolveFrom(configPath, config.debug.path), `[${new Date().toISOString()}] ${msg}`)
 }
 
+/**
+ * Write a profile warning to stderr at most once per activation (deduped by `key`
+ * in `summaryState.warned`). Never throws: logging must not block a delegation.
+ * @param {object} [summaryState] per-activation state shared across hook calls.
+ * @param {string} key stable warning identifier.
+ * @param {string} msg human-readable warning (no plugin prefix needed).
+ */
+function warnProfileOnce(summaryState, key, msg) {
+  try {
+    if (summaryState) {
+      summaryState.warned ??= new Set()
+      if (summaryState.warned.has(key)) return
+      summaryState.warned.add(key)
+    }
+    process.stderr.write(`[opencode-model-router] ${msg}\n`)
+  } catch { /* fail-open: logging never blocks */ }
+}
+
 /** Config model refs absent from registry. Null when registry unavailable. */
 function unknownRefs(config, registry) {
   const reg = normalizeRegistry(registry)
@@ -1037,13 +1129,41 @@ async function routeHook(ctx, hook, summaryState) {
     // Explicit caller override always wins.
     if (typeof input.model === 'string' && input.model.trim()) return
 
-    const configPath = resolveConfigPath(ctx.options?.configPath)
-    const config = applyOptions(loadConfig(configPath), ctx.options)
+    // Profile selection (MODEL_ROUTER_PROFILE) beats options.configPath but only
+    // when the name is safe and the file exists; otherwise the historical chain
+    // applies unchanged. Warnings are emitted once per activation.
+    const profile = resolveProfileConfigPath()
+    const optionConfigPath = ctx.options?.configPath
+    if (profile.status === 'invalid') {
+      warnProfileOnce(summaryState, 'profile-invalid',
+        `MODEL_ROUTER_PROFILE="${profile.raw}" is not a valid profile name; using default config resolution`)
+    } else if (profile.status === 'missing') {
+      warnProfileOnce(summaryState, 'profile-missing',
+        `profile "${profile.normalized}" not found at ${profile.file}; using default config resolution`)
+    } else if (profile.status === 'ok' && typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
+      warnProfileOnce(summaryState, 'profile-overrides-option',
+        `profile "${profile.normalized}" overrides options.configPath="${optionConfigPath.trim()}"`)
+    }
+    const configPath = resolveConfigPath(optionConfigPath, profile.status === 'ok' ? profile.file : undefined)
+    const loaded = loadConfig(configPath)
+    if (profile.status === 'ok' && !loaded) {
+      warnProfileOnce(summaryState, 'profile-invalid-json',
+        `profile "${profile.normalized}" at ${path.resolve(configPath)} is not valid JSON; routing disabled`)
+      return
+    }
+    const config = applyOptions(loaded, ctx.options)
     if (!config || config.enabled === false) return
 
     const debug = debugOn(config)
     const dryRun = dryRunOn(config)
     const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
+    if (debug && profile.status === 'ok') {
+      const ignored = typeof optionConfigPath === 'string' && optionConfigPath.trim()
+        ? ` configPath-ignored=${path.resolve(optionConfigPath.trim())}`
+        : ''
+      debugLog(configPath, config,
+        `profile: name=${profile.normalized} source=MODEL_ROUTER_PROFILE dir=${profilesDir()} config=${path.resolve(configPath)}${ignored}`)
+    }
     const registry = await fetchRegistry(ctx)
     const layaEnabled = config.classification?.provider === 'laya'
     const auth = await resolveLayaToken(config.classification?.auth, ctx.options?.token, log, ctx)
