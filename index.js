@@ -1157,6 +1157,9 @@ export function activateProfile(configPath, name, { force = false } = {}) {
   if (!realFile.startsWith(realDir + path.sep)) {
     throw new Error(`profile resolves outside profiles dir: ${realFile}`)
   }
+  if (!fs.statSync(realFile).isFile()) {
+    throw new Error(`profile is not a regular file: ${base}`)
+  }
   try {
     JSON.parse(fs.readFileSync(realFile, 'utf8'))
   } catch (err) {
@@ -1175,7 +1178,8 @@ export function activateProfile(configPath, name, { force = false } = {}) {
   if (stat && !stat.isSymbolicLink() && force) {
     const backup = `${target}.bak`
     fs.copyFileSync(target, backup)
-    fs.rmSync(target, { force: true })
+    // no unlink here: renameSync below atomically replaces the regular file,
+    // so the active config is never absent.
   }
 
   const tmp = path.join(

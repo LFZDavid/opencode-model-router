@@ -2256,6 +2256,18 @@ test('activateProfile: rejects a profile symlink escaping the profiles dir', () 
   }
 })
 
+test('activateProfile: refuses a directory profile with a clear error', () => {
+  const { dir, profiles, target } = profileDir('router-switch-dir-')
+  try {
+    fs.mkdirSync(path.join(profiles, 'dir.json'))
+    withProfileEnv(profiles, target, () => {
+      assert.throws(() => activateProfile(target, 'dir'), /not a regular file/)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('showProfile: whitelists fields and never leaks auth/token', () => {
   const { dir, profiles, target } = profileDir('router-show-')
   try {
