@@ -26,6 +26,9 @@ import {
   showProfile,
 } from '../index.js'
 
+const TMP_BASE = path.join(os.tmpdir(), 'opencode-router-tests')
+fs.mkdirSync(TMP_BASE, { recursive: true })
+
 let passed = 0
 
 function registry() {
@@ -302,9 +305,9 @@ test('scripts/ocp: execs opencode --standalone with MODEL_ROUTER_PROFILE bound',
   }
 })
 
-// 7b. extends: profile distribution inherits base infrastructure (real files in /tmp/opencode)
+// 7b. extends: profile distribution inherits base infrastructure (real files in TMP_BASE)
 function extendsDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  return fs.mkdtempSync(path.join(TMP_BASE, prefix))
 }
 
 test('loadConfig extends: merges base infra with profile categories', () => {
@@ -718,8 +721,8 @@ await testAsync('ModelRouterPlugin: missing token disables Laya and applies rule
 })
 
 await testAsync('ModelRouterPlugin: auth.tokenFile supplies Bearer token', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-token-file-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'laya.token')
@@ -760,8 +763,8 @@ await testAsync('ModelRouterPlugin: auth.tokenFile supplies Bearer token', async
 })
 
 await testAsync('ModelRouterPlugin: unreadable tokenFile disables Laya and names the cause', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-missing-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-token-file-missing-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'absent.token')
@@ -798,8 +801,8 @@ await testAsync('ModelRouterPlugin: unreadable tokenFile disables Laya and names
 })
 
 await testAsync('ModelRouterPlugin: token precedence options > tokenFile > tokenEnv', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-precedence-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-token-precedence-'))
   const configFile = path.join(dir, 'config.json')
   const tokenPath = path.join(dir, 'laya.token')
   fs.writeFileSync(tokenPath, 'file-token\n')
@@ -842,8 +845,8 @@ await testAsync('ModelRouterPlugin: token precedence options > tokenFile > token
 })
 
 await testAsync('ModelRouterPlugin: fallback does not inherit Laya tokenFile', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-token-file-fallback-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-token-file-fallback-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'laya.token')
@@ -889,8 +892,8 @@ await testAsync('ModelRouterPlugin: fallback does not inherit Laya tokenFile', a
 
 // Regression: an unreadable tokenFile must fall through to tokenEnv, not disable auth.
 await testAsync('ModelRouterPlugin: unreadable tokenFile falls back to tokenEnv', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-env-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-tokenfile-env-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'absent.token')
@@ -931,8 +934,8 @@ await testAsync('ModelRouterPlugin: unreadable tokenFile falls back to tokenEnv'
 
 // Empty token file: explicit `tokenFile empty` cause, then tokenEnv fallback.
 await testAsync('ModelRouterPlugin: empty tokenFile logs cause then uses tokenEnv', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-empty-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-tokenfile-empty-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'blank.token')
@@ -973,8 +976,8 @@ await testAsync('ModelRouterPlugin: empty tokenFile logs cause then uses tokenEn
 
 // `~/` in tokenFile resolves against the home directory; loose perms warn but do not fail.
 await testAsync('ModelRouterPlugin: tokenFile expands ~/ and warns on loose permissions', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-home-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-tokenfile-home-'))
   const configFile = path.join(dir, 'config.json')
   const debugPath = path.join(dir, 'debug.log')
   const tokenPath = path.join(dir, 'router-token')
@@ -1018,8 +1021,8 @@ await testAsync('ModelRouterPlugin: tokenFile expands ~/ and warns on loose perm
 
 // auth without an explicit type must still resolve tokenFile (no silent unauthenticated call).
 await testAsync('ModelRouterPlugin: auth without type resolves tokenFile', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-tokenfile-notype-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-tokenfile-notype-'))
   const configFile = path.join(dir, 'config.json')
   const tokenPath = path.join(dir, 'laya.token')
   fs.writeFileSync(tokenPath, 'notype-secret\n')
@@ -1053,8 +1056,8 @@ await testAsync('ModelRouterPlugin: auth without type resolves tokenFile', async
 
 // Fallback tokenFile failure falls back to its own tokenEnv; never reuses the Laya token.
 await testAsync('ModelRouterPlugin: fallback unreadable tokenFile uses its own tokenEnv', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-fallback-env-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-fallback-env-'))
   const configFile = path.join(dir, 'config.json')
   const tokenPath = path.join(dir, 'absent-fallback.token')
   fs.writeFileSync(configFile, JSON.stringify(baseConfig({
@@ -1100,8 +1103,8 @@ await testAsync('ModelRouterPlugin: fallback unreadable tokenFile uses its own t
 
 // Audit JSONL must never contain the token value.
 await testAsync('ModelRouterPlugin: audit JSONL never contains the token', async () => {
-  fs.mkdirSync('/tmp/opencode', { recursive: true })
-  const dir = fs.mkdtempSync(path.join('/tmp/opencode', 'router-audit-token-'))
+  fs.mkdirSync(TMP_BASE, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'router-audit-token-'))
   const configFile = path.join(dir, 'config.json')
   const auditPath = path.join(dir, 'audit.jsonl')
   fs.writeFileSync(configFile, JSON.stringify(baseConfig({
@@ -2123,9 +2126,10 @@ function profileDir(prefix) {
 
 test('profilesDir: MODEL_ROUTER_PROFILES wins', () => {
   const prev = process.env.MODEL_ROUTER_PROFILES
-  process.env.MODEL_ROUTER_PROFILES = '/tmp/opencode/profiles'
+  const profiles = path.join(TMP_BASE, 'profiles')
+  process.env.MODEL_ROUTER_PROFILES = profiles
   try {
-    assert.equal(profilesDir(), path.resolve('/tmp/opencode/profiles'))
+    assert.equal(profilesDir(), path.resolve(profiles))
   } finally {
     if (prev === undefined) delete process.env.MODEL_ROUTER_PROFILES
     else process.env.MODEL_ROUTER_PROFILES = prev
@@ -2339,7 +2343,7 @@ await testAsync('model_router_profile: registers via ctx.tool.transform and serv
 })
 
 await testAsync('model_router_profile: factory configPath option overrides MODEL_ROUTER_CONFIG', async () => {
-  const base = '/tmp/opencode'
+  const base = TMP_BASE
   fs.mkdirSync(base, { recursive: true })
   const alphaDir = fs.mkdtempSync(path.join(base, 'router-factory-alpha-'))
   const betaDir = fs.mkdtempSync(path.join(base, 'router-factory-beta-'))
