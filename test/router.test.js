@@ -231,7 +231,7 @@ test('scripts/ocp: --server as first argument exits 64 before opencode runs', ()
 
 // 7b. extends: profile distribution inherits base infrastructure (real files in /tmp/opencode)
 function extendsDir(prefix) {
-  return fs.mkdtempSync(path.join('/tmp/opencode', prefix))
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 }
 
 test('loadConfig extends: merges base infra with profile categories', () => {
