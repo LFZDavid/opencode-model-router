@@ -158,7 +158,7 @@ Set it up:
 
 ```bash
 cd /path/to/opencode-model-router   # package checkout
-CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+CONFIG="$HOME/.config/opencode"
 mkdir -p "$CONFIG/model-router.profiles"
 cp examples/base.example.json   "$CONFIG/model-router.base.json"
 cp examples/profile.example.json "$CONFIG/model-router.profiles/work.json"
@@ -180,7 +180,7 @@ scripts/router-profile.sh --check
 Keep several configs (for example one per Laya endpoint or per machine) as profiles outside the repository, then switch without editing `opencode.json` or restarting OpenCode. The plugin re-reads the active config on every delegation, so a switch takes effect immediately.
 
 ```bash
-PROFILES="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/model-router.profiles"
+PROFILES="$HOME/.config/opencode/model-router.profiles"
 mkdir -p "$PROFILES"
 cp /path/to/opencode-model-router/config.json "$PROFILES/work.json"
 cp /path/to/opencode-model-router/config.json "$PROFILES/home.json"
@@ -194,6 +194,18 @@ scripts/router-profile.sh --check        # validate every ref against the live c
 ```
 
 `--check` exits `0` when all refs exist, `1` when a model or variant is missing, and `2` when the catalogue is unavailable (`opencode api GET /api/model`). If the active config path is a regular file, activation refuses to replace it; pass `--force` to overwrite it with the symlink. Paths can be overridden with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG`.
+
+### Switching from inside OpenCode
+
+The plugin also exposes a native `model_router_profile` tool, so a `github:LFZDavid/opencode-model-router#master` install (which does **not** ship `scripts/`) can still switch profiles — no shell, no restart:
+
+```
+model_router_profile action=ls                      # list profiles, * marks the active one
+model_router_profile action=switch name=work        # repoint the active config symlink
+model_router_profile action=show                    # real path, baseUrl, categories, dryRun
+```
+
+`switch` refuses a regular file at the target path unless `force=true` (a `.bak` backup is kept) and never leaves the profiles directory. `show` never returns auth/token fields. The tool uses `MODEL_ROUTER_PROFILES` / `MODEL_ROUTER_CONFIG` with the same precedence as the script.
 
 > ⚠️ Profiles hold private URLs and may reference secret paths. They live outside this repository — **never commit them**. Only the script and its documentation are versioned.
 

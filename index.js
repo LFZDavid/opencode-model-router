@@ -1092,6 +1092,166 @@ function debugLine(configPath, config, hook, prompt, decision, latencyMs, dryRun
   debugLog(configPath, config, parts.join(' '))
 }
 
+// ── profile tool helpers ───────────────────────────────────────────────────
+// JS port of scripts/router-profile.sh (ls/switch/show) so a `github:` install
+// can switch profiles without the script, which is not shipped in the package.
+
+/** Normalise and validate a profile name, reusing `normalizeProfileName`; throws when invalid. */
+function safeProfileName(name) {
+  const normalized = normalizeProfileName(name)
+  if (!normalized) throw new Error(`invalid profile name: ${String(name ?? '').trim()}`)
+  return normalized
+}
+
+function realpathOrNull(p) {
+  try { return fs.realpathSync(p) } catch { return null }
+}
+
+/**
+ * Lists `*.json` profiles in `profilesDir()`, marking the one the active config
+ * resolves to. baseUrl/categories come from the effective (extends-merged) config.
+ * @param {string} [configPath] active config path (default: resolved live config).
+ * @returns {{dir:string, profiles:Array<{name:string,active:boolean,baseUrl:string|null,categories:number}>}}
+ */
+export function listProfiles(configPath = resolveConfigPath()) {
+  const dir = profilesDir()
+  let files
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'))
+  } catch {
+    return { dir, profiles: [] }
+  }
+  const activeReal = realpathOrNull(path.resolve(configPath))
+  const profiles = files.sort().map((file) => {
+    const full = path.join(dir, file)
+    const real = realpathOrNull(full) ?? full
+    const merged = loadConfig(full)
+    return {
+      name: file.slice(0, -'.json'.length),
+      active: activeReal !== null && real === activeReal,
+      baseUrl: (merged && merged.classification && merged.classification.baseUrl) || null,
+      categories: merged && merged.categories ? Object.keys(merged.categories).length : 0,
+    }
+  })
+  return { dir, profiles }
+}
+
+/**
+ * Atomically points `configPath` at `<profilesDir>/<name>.json`.
+ * Refuses an unknown/invalid profile, a target directory, or a regular file at
+ * the target unless `force` (which keeps a `.bak` backup). The symlink target is
+ * constrained to the profiles directory; the link is created under a unique
+ * temp name and renamed into place.
+ * @param {string} configPath target config path to (re)point.
+ * @param {string} name profile name (with or without `.json`).
+ * @param {{force?: boolean}} [options]
+ * @returns {{name:string,target:string,profile:string,baseUrl:string|null}}
+ */
+export function activateProfile(configPath, name, { force = false } = {}) {
+  const dir = profilesDir()
+  const base = safeProfileName(name)
+  const file = path.join(dir, `${base}.json`)
+  const realDir = realpathOrNull(dir) ?? path.resolve(dir)
+  const realFile = realpathOrNull(file)
+  if (realFile === null) throw new Error(`profile not found: ${file}`)
+  if (!realFile.startsWith(realDir + path.sep)) {
+    throw new Error(`profile resolves outside profiles dir: ${realFile}`)
+  }
+  try {
+    JSON.parse(fs.readFileSync(realFile, 'utf8'))
+  } catch (err) {
+    throw new Error(`invalid JSON: ${realFile} (${err.message})`)
+  }
+
+  const target = path.resolve(configPath)
+  let stat = null
+  try { stat = fs.lstatSync(target) } catch { /* missing target is fine */ }
+  if (stat && !stat.isSymbolicLink()) {
+    if (stat.isDirectory()) throw new Error(`target is a directory: ${target}`)
+    if (!force) throw new Error(`target exists and is not a symlink: ${target} (use force:true to replace it)`)
+  }
+
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  if (stat && !stat.isSymbolicLink() && force) {
+    const backup = `${target}.bak`
+    fs.copyFileSync(target, backup)
+    fs.rmSync(target, { force: true })
+  }
+
+  const tmp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  )
+  try {
+    fs.symlinkSync(realFile, tmp)
+    fs.renameSync(tmp, target)
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }) } catch { /* best effort cleanup */ }
+    throw err
+  }
+
+  const merged = loadConfig(realFile)
+  return {
+    name: base,
+    target,
+    profile: realFile,
+    baseUrl: (merged && merged.classification && merged.classification.baseUrl) || null,
+  }
+}
+
+/**
+ * Summarises the active config without ever exposing secrets: only the real
+ * path, baseUrl, defaultCategory, category names and dryRun are returned.
+ * `classification.auth`/tokens are deliberately excluded.
+ * @param {string} [configPath] active config path (default: resolved live config).
+ * @returns {{config:string,profile:string,baseUrl:string|null,defaultCategory:string|null,categories:string[],dryRun:boolean}}
+ */
+export function showProfile(configPath = resolveConfigPath()) {
+  const target = path.resolve(configPath)
+  const real = realpathOrNull(target)
+  if (real === null) throw new Error(`no active config at ${target}`)
+  const merged = loadConfig(target)
+  if (!merged) throw new Error(`cannot read active config: ${target}`)
+  const classification = merged.classification || {}
+  return {
+    config: target,
+    profile: real,
+    baseUrl: typeof classification.baseUrl === 'string' ? classification.baseUrl : null,
+    defaultCategory: typeof merged.defaultCategory === 'string' ? merged.defaultCategory : null,
+    categories: merged.categories && typeof merged.categories === 'object' ? Object.keys(merged.categories) : [],
+    dryRun: Boolean(merged.debug && merged.debug.dryRun),
+  }
+}
+
+/** Formats a `listProfiles` result for the tool/CLI. */
+function formatProfiles({ dir, profiles }) {
+  if (profiles.length === 0) return `no profiles in ${dir}`
+  const lines = profiles.map((p) => {
+    const mark = p.active ? '*' : ' '
+    return `${mark} ${p.name.padEnd(20)} ${p.baseUrl || '-'}  categories=${p.categories}`
+  })
+  return [`profiles: ${dir}`, ...lines].join('\n')
+}
+
+/** Runs one tool action and returns its text result; throws on usage errors. */
+function runProfileAction(configPath, input) {
+  switch (input?.action) {
+    case 'ls':
+      return formatProfiles(listProfiles(configPath))
+    case 'switch': {
+      const res = activateProfile(configPath, input?.name, { force: input?.force === true })
+      try {
+        process.stderr.write(`[opencode-model-router] profile switch: ${res.name} -> ${res.profile}\n`)
+      } catch { /* logging never blocks */ }
+      return [`active profile: ${res.name}`, `config: ${res.target} -> ${res.profile}`, `baseUrl: ${res.baseUrl || '-'}`].join('\n')
+    }
+    case 'show':
+      return JSON.stringify(showProfile(configPath), null, 2)
+    default:
+      throw new Error(`unknown action: ${input?.action ?? '(missing)'} (expected ls|switch|show)`)
+  }
+}
+
 // ── hook ───────────────────────────────────────────────────────────────────
 
 function pickPrompt(input) {
@@ -1218,10 +1378,39 @@ export const ModelRouterPlugin = (ctx) => {
   // Per-activation state: a hot reload creates a fresh activation, so `loaded:`
   // is emitted once per activation rather than once per module.
   const summaryState = { done: false }
+  // Capture the option path at factory time: tool execute receives an execution
+  // context without `ctx.options`, so the switch must target the same file the
+  // routeHook read (`resolveConfigPath(optionConfigPath)`).
+  const optionConfigPath = ctx.options?.configPath
   return Effect.gen(function* () {
     yield* ctx.tool.hook('execute.before', (hook) =>
       Effect.promise(() => routeHook(ctx, hook, summaryState).catch(() => {})),
     )
+    // Guard keeps older runtimes (and the fake test ctx) working: the tool is
+    // registered only when the host exposes `ctx.tool.transform`.
+    if (typeof ctx.tool?.transform === 'function') {
+      yield* ctx.tool.transform((editor) => editor.add({
+        name: 'model_router_profile',
+        description: 'List, switch or show opencode-model-router configuration profiles without restarting OpenCode.',
+        input: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['ls', 'switch', 'show'], description: 'ls = list profiles; switch = activate a profile; show = summarise the active profile (no secrets)' },
+            name: { type: 'string', description: 'Profile name for action=switch (with or without .json)' },
+            force: { type: 'boolean', description: 'action=switch: replace a regular file at the target path (a .bak backup is kept)' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        execute: (input) => Effect.sync(() => {
+          try {
+            return { content: runProfileAction(resolveConfigPath(optionConfigPath), input) }
+          } catch (err) {
+            return { content: `model_router_profile: ${err.message}` }
+          }
+        }),
+      }))
+    }
   })
 }
 

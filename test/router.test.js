@@ -21,6 +21,9 @@ import {
   normalizeProfileName,
   profileConfigPath,
   resolveProfileConfigPath,
+  listProfiles,
+  activateProfile,
+  showProfile,
 } from '../index.js'
 
 let passed = 0
@@ -2091,6 +2094,281 @@ test('profile: two processes with distinct profiles resolve distinct paths', () 
     assert.notEqual(a, b)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── profile tool (model_router_profile) ────────────────────────────────────
+
+function withProfileEnv(profiles, target, fn) {
+  const prevProfiles = process.env.MODEL_ROUTER_PROFILES
+  const prevConfig = process.env.MODEL_ROUTER_CONFIG
+  process.env.MODEL_ROUTER_PROFILES = profiles
+  process.env.MODEL_ROUTER_CONFIG = target
+  try {
+    return fn()
+  } finally {
+    if (prevProfiles === undefined) delete process.env.MODEL_ROUTER_PROFILES
+    else process.env.MODEL_ROUTER_PROFILES = prevProfiles
+    if (prevConfig === undefined) delete process.env.MODEL_ROUTER_CONFIG
+    else process.env.MODEL_ROUTER_CONFIG = prevConfig
+  }
+}
+
+function profileDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const profiles = path.join(dir, 'profiles')
+  fs.mkdirSync(profiles)
+  return { dir, profiles, target: path.join(dir, 'model-router.config.json') }
+}
+
+test('profilesDir: MODEL_ROUTER_PROFILES wins', () => {
+  const prev = process.env.MODEL_ROUTER_PROFILES
+  process.env.MODEL_ROUTER_PROFILES = '/tmp/opencode/profiles'
+  try {
+    assert.equal(profilesDir(), path.resolve('/tmp/opencode/profiles'))
+  } finally {
+    if (prev === undefined) delete process.env.MODEL_ROUTER_PROFILES
+    else process.env.MODEL_ROUTER_PROFILES = prev
+  }
+})
+
+test('profilesDir: defaults to ~/.config/opencode/model-router.profiles', () => {
+  const prev = process.env.MODEL_ROUTER_PROFILES
+  delete process.env.MODEL_ROUTER_PROFILES
+  try {
+    assert.equal(profilesDir(), path.join(os.homedir(), '.config', 'opencode', 'model-router.profiles'))
+  } finally {
+    if (prev !== undefined) process.env.MODEL_ROUTER_PROFILES = prev
+  }
+})
+
+test('listProfiles: lists *.json, marks active, merges extends', () => {
+  const { dir, profiles, target } = profileDir('router-ls-')
+  try {
+    fs.writeFileSync(path.join(profiles, 'base.json'), JSON.stringify({
+      categories: { default: { balanced: ['p/haiku'] } },
+      classification: { baseUrl: 'https://base.test' },
+    }))
+    fs.writeFileSync(path.join(profiles, 'alpha.json'), JSON.stringify({
+      extends: './base.json',
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/haiku'] } },
+    }))
+    fs.writeFileSync(path.join(profiles, 'notes.txt'), 'ignored')
+    fs.symlinkSync(path.join(profiles, 'alpha.json'), target)
+    withProfileEnv(profiles, target, () => {
+      const res = listProfiles(target)
+      assert.equal(res.dir, profiles)
+      assert.deepEqual(res.profiles.map((p) => p.name), ['alpha', 'base'])
+      const alpha = res.profiles.find((p) => p.name === 'alpha')
+      assert.equal(alpha.active, true)
+      assert.equal(alpha.baseUrl, 'https://base.test')
+      assert.equal(alpha.categories, 2)
+      assert.equal(res.profiles.find((p) => p.name === 'base').active, false)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('listProfiles: empty/missing dir returns empty list', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-ls-empty-'))
+  const target = path.join(dir, 'cfg.json')
+  try {
+    withProfileEnv(path.join(dir, 'missing'), target, () => {
+      assert.deepEqual(listProfiles(target).profiles, [])
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('activateProfile: points a symlink at the profile', () => {
+  const { dir, profiles, target } = profileDir('router-switch-')
+  try {
+    fs.writeFileSync(path.join(profiles, 'alpha.json'), JSON.stringify({ classification: { baseUrl: 'https://a.test' } }))
+    withProfileEnv(profiles, target, () => {
+      const res = activateProfile(target, 'alpha')
+      assert.equal(res.name, 'alpha')
+      assert.equal(res.baseUrl, 'https://a.test')
+      assert.equal(fs.realpathSync(target), fs.realpathSync(path.join(profiles, 'alpha.json')))
+      assert.equal(fs.readdirSync(dir).some((f) => f.endsWith('.tmp')), false, 'no temp symlink left behind')
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('activateProfile: unknown profile throws and leaves target untouched', () => {
+  const { dir, profiles, target } = profileDir('router-switch-unknown-')
+  try {
+    fs.writeFileSync(target, '{"keep":true}')
+    withProfileEnv(profiles, target, () => {
+      assert.throws(() => activateProfile(target, 'ghost'), /profile not found/)
+      assert.equal(fs.readFileSync(target, 'utf8'), '{"keep":true}')
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('activateProfile: refuses a regular file, force keeps a .bak backup', () => {
+  const { dir, profiles, target } = profileDir('router-switch-force-')
+  try {
+    fs.writeFileSync(path.join(profiles, 'alpha.json'), '{}')
+    fs.writeFileSync(target, '{"old":1}')
+    withProfileEnv(profiles, target, () => {
+      assert.throws(() => activateProfile(target, 'alpha'), /not a symlink/)
+      assert.equal(fs.readFileSync(target, 'utf8'), '{"old":1}')
+      activateProfile(target, 'alpha', { force: true })
+      assert.equal(fs.lstatSync(target).isSymbolicLink(), true)
+      assert.equal(fs.readFileSync(`${target}.bak`, 'utf8'), '{"old":1}')
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('activateProfile: rejects path traversal and invalid JSON', () => {
+  const { dir, profiles, target } = profileDir('router-switch-bad-')
+  try {
+    fs.writeFileSync(path.join(profiles, 'broken.json'), '{not json')
+    withProfileEnv(profiles, target, () => {
+      assert.throws(() => activateProfile(target, '../evil'), /invalid profile name/)
+      assert.throws(() => activateProfile(target, 'a/b'), /invalid profile name/)
+      assert.throws(() => activateProfile(target, 'broken'), /invalid JSON/)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('activateProfile: rejects a profile symlink escaping the profiles dir', () => {
+  const { dir, profiles, target } = profileDir('router-switch-escape-')
+  try {
+    const outside = path.join(dir, 'outside.json')
+    fs.writeFileSync(outside, '{}')
+    fs.symlinkSync(outside, path.join(profiles, 'leak.json'))
+    withProfileEnv(profiles, target, () => {
+      assert.throws(() => activateProfile(target, 'leak'), /outside profiles dir/)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('showProfile: whitelists fields and never leaks auth/token', () => {
+  const { dir, profiles, target } = profileDir('router-show-')
+  try {
+    fs.writeFileSync(target, JSON.stringify({
+      defaultCategory: 'code',
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/haiku'] } },
+      classification: { baseUrl: 'https://show.test', auth: { type: 'token', token: 'top-secret' } },
+      debug: { dryRun: true },
+    }))
+    withProfileEnv(profiles, target, () => {
+      const res = showProfile(target)
+      assert.equal(res.baseUrl, 'https://show.test')
+      assert.equal(res.defaultCategory, 'code')
+      assert.deepEqual(res.categories, ['code', 'default'])
+      assert.equal(res.dryRun, true)
+      const text = JSON.stringify(res)
+      assert.equal(/auth|token|top-secret/.test(text), false, 'no secret fields in output')
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('showProfile: missing active config throws', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-show-missing-'))
+  try {
+    assert.throws(() => showProfile(path.join(dir, 'nope.json')), /no active config/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('model_router_profile: registers via ctx.tool.transform and serves ls/switch/show', async () => {
+  const { dir, profiles, target } = profileDir('router-tool-')
+  try {
+    fs.writeFileSync(path.join(profiles, 'alpha.json'), JSON.stringify({
+      defaultCategory: 'default',
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/haiku'] } },
+      classification: { baseUrl: 'https://alpha.test', auth: { type: 'token', token: 'super-secret' } },
+      debug: { dryRun: true },
+    }))
+    withProfileEnv(profiles, target, () => {
+      let added
+      const ctx = {
+        tool: {
+          hook: () => [],
+          transform: (cb) => { cb({ add: (tool) => { added = tool; return tool } }); return [] },
+        },
+      }
+      ModelRouterPlugin(ctx).next()
+      assert.ok(added, 'tool registered')
+      assert.equal(added.name, 'model_router_profile')
+      assert.deepEqual(added.input.properties.action.enum, ['ls', 'switch', 'show'])
+
+      assert.match(added.execute({ action: 'ls' }).content, /alpha/)
+      assert.match(added.execute({ action: 'switch', name: 'alpha' }).content, /active profile: alpha/)
+      assert.equal(fs.realpathSync(target), fs.realpathSync(path.join(profiles, 'alpha.json')))
+
+      const show = added.execute({ action: 'show' }).content
+      assert.match(show, /https:\/\/alpha\.test/)
+      assert.equal(/auth|super-secret/.test(show), false, 'show output has no secret')
+
+      assert.match(added.execute({ action: 'nope' }).content, /unknown action/)
+      assert.match(added.execute({ action: 'switch', name: 'ghost' }).content, /profile not found/)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('model_router_profile: factory configPath option overrides MODEL_ROUTER_CONFIG', async () => {
+  const base = '/tmp/opencode'
+  fs.mkdirSync(base, { recursive: true })
+  const alphaDir = fs.mkdtempSync(path.join(base, 'router-factory-alpha-'))
+  const betaDir = fs.mkdtempSync(path.join(base, 'router-factory-beta-'))
+  const cfgDir = fs.mkdtempSync(path.join(base, 'router-factory-cfg-'))
+  const alphaProfiles = path.join(alphaDir, 'profiles')
+  const betaProfiles = path.join(betaDir, 'profiles')
+  fs.mkdirSync(alphaProfiles)
+  fs.mkdirSync(betaProfiles)
+  const targetA = path.join(cfgDir, 'A.json')
+  const targetB = path.join(cfgDir, 'B.json')
+  try {
+    fs.writeFileSync(path.join(alphaProfiles, 'alpha.json'), JSON.stringify({ categories: { default: { balanced: ['p/haiku'] } } }))
+    fs.writeFileSync(path.join(betaProfiles, 'beta.json'), JSON.stringify({ categories: { default: { balanced: ['p/sonnet'] } } }))
+    const prevProfiles = process.env.MODEL_ROUTER_PROFILES
+    const prevConfig = process.env.MODEL_ROUTER_CONFIG
+    process.env.MODEL_ROUTER_PROFILES = alphaProfiles
+    process.env.MODEL_ROUTER_CONFIG = targetA
+    try {
+      let added
+      const ctx = {
+        options: { configPath: targetB },
+        model: { list: () => [] },
+        tool: {
+          hook: () => [],
+          transform: (cb) => { cb({ add: (tool) => { added = tool; return tool } }); return [] },
+        },
+      }
+      ModelRouterPlugin(ctx).next()
+      assert.ok(added, 'tool registered')
+      const res = added.execute({ action: 'switch', name: 'alpha' })
+      assert.match(res.content, /active profile: alpha/)
+      assert.equal(fs.realpathSync(targetB), fs.realpathSync(path.join(alphaProfiles, 'alpha.json')), 'symlink created at factory configPath')
+      assert.equal(fs.existsSync(targetA), false, 'MODEL_ROUTER_CONFIG target left untouched')
+    } finally {
+      if (prevProfiles === undefined) delete process.env.MODEL_ROUTER_PROFILES
+      else process.env.MODEL_ROUTER_PROFILES = prevProfiles
+      if (prevConfig === undefined) delete process.env.MODEL_ROUTER_CONFIG
+      else process.env.MODEL_ROUTER_CONFIG = prevConfig
+    }
+  } finally {
+    for (const d of [alphaDir, betaDir, cfgDir]) fs.rmSync(d, { recursive: true, force: true })
   }
 })
 
