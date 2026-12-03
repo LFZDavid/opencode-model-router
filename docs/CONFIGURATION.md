@@ -115,13 +115,15 @@ Authentication for Laya (and the fallback classifier, see below).
 
 | Key | Type | Default | Effect |
 |-----|------|---------|--------|
-| `type` | `none` \| `bearer` \| `header` | `none` | `header` sends `headerName: token`; any other type with a token sends `Authorization: Bearer <token>`. Only an explicit `none` skips token resolution; an `auth` object without `type` still resolves `tokenFile`/`tokenEnv` |
+| `type` | `none` \| `bearer` \| `header` \| `integration` | `none` | `header` sends `headerName: token`; `integration` reuses an OpenCode integration credential (never copied into the config); any other type with a token sends `Authorization: Bearer <token>`. Only an explicit `none` skips token resolution; an `auth` object without `type` still resolves `tokenFile`/`tokenEnv` |
 | `tokenFile` | string | none | path to a file holding the token (absolute or `~/...`). Read by the plugin, trimmed; used when `options.token` is absent |
 | `tokenEnv` | string | none | env var name holding the token (may be `{env:...}`). Used when `options.token` and a readable `tokenFile` are absent |
+| `integrationID` | string | none | OpenCode integration id resolved via `ctx.integration.connection.active()` then `.resolve()`; its `Credential.Value.key` (key type) or `.access` (OAuth type) becomes the token. Used last, after `tokenEnv` |
+| `headers` | object | none | extra request headers merged into the Laya call; empty values are dropped |
 | `headerName` | string | `X-API-Key` | header name when `type` is `header` |
 
 Behaviour:
-- Token precedence: `options.token` → `auth.tokenFile` (when readable and non-empty) → env named by `tokenEnv` → none.
+- Token precedence: `options.token` → `auth.tokenFile` (when readable and non-empty) → env named by `tokenEnv` → `auth.type: "integration"` → none.
 - `type: "none"` with no token → no auth header, Laya still runs.
 - Token required (`type` ≠ `none`) but absent from every source → Laya disabled, debug line `inactive: no token`, rules/default apply.
 - A `tokenFile` that is missing, unreadable, or empty does **not** disable auth by itself: the plugin logs the cause (`tokenFile unreadable: <path>` / `tokenFile empty: <path>` or `tokenFile empty`) then falls through to `tokenEnv`. The content is never printed.
@@ -144,13 +146,16 @@ OpenAI-compatible light classifier. Runs **only** when `provider` is `laya` and 
 | `timeoutMs` | number | `1500` | request timeout |
 | `maxTokens` | number | `60` | `max_tokens` |
 | `temperature` | number | `0` | `temperature` |
-| `auth` | object | none | independent auth for the fallback call; same shape as `classification.auth` (`type`, `tokenFile`, `tokenEnv`, `headerName`). It never inherits the Laya token, and a failing `tokenFile` falls back to this object's own `tokenEnv` |
+| `auth` | object | none | independent auth for the fallback call; same shape as `classification.auth` (`type`, `tokenFile`, `tokenEnv`, `integrationID`, `headers`, `headerName`). It never inherits the Laya token, and a failing `tokenFile` falls back to this object's own `tokenEnv` then `integration` |
+| `headers` | object | none | extra request headers merged into the fallback call; empty values never overwrite an existing header such as `Authorization` |
 
 Example:
 ```json
 "fallback": {
   "enabled": true, "baseUrl": "https://api.example.com", "path": "/v1/chat/completions",
-  "model": "small-classifier", "timeoutMs": 1500, "maxTokens": 60, "temperature": 0
+  "model": "small-classifier", "timeoutMs": 1500, "maxTokens": 60, "temperature": 0,
+  "auth": { "type": "integration", "integrationID": "opencode" },
+  "headers": { "x-opencode-session": "classifier" }
 }
 ```
 

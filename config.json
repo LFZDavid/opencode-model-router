@@ -41,7 +41,9 @@
       "model": "your-provider/small-classifier",
       "timeoutMs": 1500,
       "maxTokens": 60,
-      "temperature": 0
+      "temperature": 0,
+      "auth": { "type": "integration", "integrationID": "opencode" },
+      "headers": {}
     }
   },
   "audit": { "enabled": true, "path": "audit.jsonl" },

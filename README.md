@@ -71,6 +71,32 @@ The user config can also carry the Laya credential, so no plugin `options` is ne
 
 With `~/.laya-token` holding the value and mode `0600`, the install stays `{"plugins": ["github:LFZDavid/opencode-model-router#main"]}`. The plugin reads the file itself on each activation.
 
+### Fallback classifier reusing an OpenCode integration
+
+The fallback never inherits the Laya token. Declare its own credential and extra headers:
+
+```json
+{
+  "classification": {
+    "provider": "laya",
+    "baseUrl": "https://laya.example.com",
+    "auth": { "type": "integration", "integrationID": "opencode" },
+    "fallback": {
+      "enabled": true,
+      "baseUrl": "https://api.example.com",
+      "model": "small-classifier",
+      "auth": { "type": "integration", "integrationID": "opencode" },
+      "headers": { "x-opencode-session": "model-router" }
+    }
+  }
+}
+```
+
+The integration credential (`Credential.Value.key` for key type, `.access` for OAuth)
+is resolved by OpenCode at runtime, so no secret is duplicated into the config.
+Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
+`auth.type: "integration"` → none.
+
 ### Alternative configuration
 
 - **Explicit file** — `{"plugins": [{"package": "github:LFZDavid/opencode-model-router#main", "options": {"configPath": "~/.config/opencode/router.json"}}]}` (`{file:...}` expansion applies to options).
@@ -130,7 +156,7 @@ Git/npm installs download into the OpenCode cache; **no `git clone`** is needed.
 | `timeoutMs` | Override `classification.timeoutMs`. |
 | `token` | Provide the Laya credential directly after OpenCode reference expansion. |
 
-Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config (`$XDG_CONFIG_HOME/opencode/model-router.config.json`, default `~/.config/opencode/model-router.config.json`) → `config.json`. Token precedence is `options.token` → `classification.auth.tokenFile` → the environment named by `classification.auth.tokenEnv` → none. Option fields only override the keys they set; all other config remains unchanged.
+Config precedence is `options.configPath` → `MODEL_ROUTER_CONFIG` → `config.local.json` → user config (`$XDG_CONFIG_HOME/opencode/model-router.config.json`, default `~/.config/opencode/model-router.config.json`) → `config.json`. Token precedence is `options.token` → `classification.auth.tokenFile` → the environment named by `classification.auth.tokenEnv` → `classification.auth.type: "integration"` → none. Option fields only override the keys they set; all other config remains unchanged.
 
 See [Configuration](docs/CONFIGURATION.md) for the complete schema and routing reference. List models available to this OpenCode instance with:
 

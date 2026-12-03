@@ -1160,4 +1160,97 @@ test('resolveConfigPath: module local config still wins over any user config', (
   }
 })
 
+async function runIntegrationFallback(credential, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-fallback-integration-'))
+  const configFile = path.join(dir, 'config.json')
+  const debugPath = path.join(dir, 'debug.log')
+  fs.writeFileSync(configFile, JSON.stringify(baseConfig({
+    rules: { strong: {}, weak: {} },
+    classification: {
+      provider: 'laya', baseUrl: 'https://laya-integration.test', cacheTtlMs: 0,
+      auth: { type: 'none' },
+      fallback: {
+        enabled: true, baseUrl: 'https://fallback-integration.test', model: 'small',
+        auth: { type: 'integration', integrationID: 'opencode' },
+        ...extra.fallback,
+      },
+    },
+    debug: { enabled: true, path: debugPath },
+  })))
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, headers: options.headers, authorization: options.headers.Authorization })
+    if (url.startsWith('https://fallback-integration.test')) {
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"category":"code","level":"economy"}' } }] }) }
+    }
+    return { ok: false, status: 503, json: async () => ({}) }
+  }
+  let beforeHook
+  try {
+    const ctx = {
+      options: { configPath: configFile, token: extra.layaToken },
+      model: { list: () => registry() },
+      tool: { hook: (_name, callback) => { beforeHook = callback; return [] } },
+      integration: {
+        connection: {
+          active: (id) => extra.active ? extra.active(id) : { id, integrationID: id },
+          resolve: () => credential,
+        },
+      },
+    }
+    ModelRouterPlugin(ctx).next()
+    await beforeHook({ tool: 'subagent', input: { prompt: 'choose a generic model' } })
+    return {
+      requests,
+      fallback: requests.find((request) => request.url.startsWith('https://fallback-integration.test')),
+      debug: fs.readFileSync(debugPath, 'utf8'),
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// auth.type "integration": key credential from the OpenCode integration → Bearer.
+await testAsync('ModelRouterPlugin: fallback integration key credential is used', async () => {
+  const { fallback } = await runIntegrationFallback({ type: 'key', key: 'k' })
+  assert.ok(fallback, 'fallback called')
+  assert.equal(fallback.authorization, 'Bearer k')
+})
+
+// auth.type "integration": oauth credential uses `access`.
+await testAsync('ModelRouterPlugin: fallback integration oauth credential is used', async () => {
+  const { fallback } = await runIntegrationFallback({ type: 'oauth', access: 'a' })
+  assert.ok(fallback, 'fallback called')
+  assert.equal(fallback.authorization, 'Bearer a')
+})
+
+// No active connection → fallback skipped, no network call, cause logged.
+await testAsync('ModelRouterPlugin: fallback integration without connection is skipped', async () => {
+  const { fallback, debug } = await runIntegrationFallback(null, { active: () => null })
+  assert.equal(fallback, undefined, 'no fallback request')
+  assert.match(debug, /integration not connected: opencode/)
+})
+
+// fallback.headers are merged without touching a non-empty Authorization.
+await testAsync('ModelRouterPlugin: fallback.headers merged alongside Authorization', async () => {
+  const { fallback } = await runIntegrationFallback(
+    { type: 'key', key: 'k' },
+    { fallback: { headers: { 'x-opencode-session': 'sess-1', 'x-empty': '' } } },
+  )
+  assert.ok(fallback, 'fallback called')
+  assert.equal(fallback.authorization, 'Bearer k')
+  assert.equal(fallback.headers['x-opencode-session'], 'sess-1')
+  assert.equal('x-empty' in fallback.headers, false, 'empty custom header dropped')
+})
+
+// Fallback integration never inherits the Laya token.
+await testAsync('ModelRouterPlugin: fallback integration never inherits Laya token', async () => {
+  const { fallback } = await runIntegrationFallback({ type: 'key', key: 'other-key' }, { layaToken: 'laya-only-token' })
+  assert.ok(fallback, 'fallback called')
+  assert.equal(fallback.authorization, 'Bearer other-key')
+  assert.notEqual(fallback.authorization, 'Bearer laya-only-token')
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)

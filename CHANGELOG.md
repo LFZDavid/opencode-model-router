@@ -2,6 +2,16 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.4]
+
+### Added
+- `auth.type: "integration"` (with `auth.integrationID`) for `classification.auth` and `classification.fallback.auth`: the plugin resolves the credential from OpenCode (`ctx.integration.connection.active()` → `.resolve()`) and uses `Credential.Value.key` (key type) or `.access` (OAuth). No secret is duplicated into the router config, logs, or audit.
+- Token precedence extended to `options.token` → `auth.tokenFile` → `auth.tokenEnv` → `auth.type: "integration"` → none. Unresolved integrations log only the cause and fall through; the fallback keeps its own credential and never inherits the Laya token.
+- `fallback.headers` and `classification.auth.headers`: optional extra request headers merged after `Content-Type`/auth; empty values never overwrite an existing header such as `Authorization`.
+
+### Changed
+- `makeClassifier` accepts an optional context argument so the classifier can resolve integrations; the existing `(config, tokenOrAuth, log)` call signature still works.
+
 ## [0.2.3]
 
 ### Added

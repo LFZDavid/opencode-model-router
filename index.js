@@ -399,6 +399,57 @@ function authHeaders(auth, token) {
   return { Authorization: `Bearer ${token}` }
 }
 
+/** Merge `Content-Type`, auth and custom headers; empty custom values never overwrite. */
+function requestHeaders(auth, token, customHeaders) {
+  const headers = { 'Content-Type': 'application/json', ...authHeaders(auth, token) }
+  for (const [name, value] of Object.entries(customHeaders || {})) {
+    if (value == null || value === '') continue
+    headers[name] = value
+  }
+  return headers
+}
+
+/** Await a promise/plain value or run an Effect-like value. */
+async function resolveMaybeEffect(value) {
+  if (value && typeof value.then === 'function') return await value
+  return await Effect.runPromise(value)
+}
+
+/**
+ * Resolve a credential from an OpenCode integration. Returns the secret or null.
+ * Never logs the credential: only the integration id and the failure cause.
+ */
+async function resolveIntegrationToken(ctx, integrationID, log) {
+  const id = String(integrationID ?? '').trim()
+  if (!id) {
+    log?.('integration skipped: no integrationID')
+    return null
+  }
+  try {
+    const connection = ctx?.integration?.connection
+    if (!connection?.active || !connection?.resolve) {
+      log?.(`integration unavailable: ${id}`)
+      return null
+    }
+    const active = await resolveMaybeEffect(connection.active(id))
+    if (!active) {
+      log?.(`integration not connected: ${id}`)
+      return null
+    }
+    const value = await resolveMaybeEffect(connection.resolve(active))
+    const secret = value?.type === 'key' ? value.key : value?.type === 'oauth' ? value.access : ''
+    const token = typeof secret === 'string' ? secret.trim() : ''
+    if (!token) {
+      log?.(`integration credential empty: ${id}`)
+      return null
+    }
+    return token
+  } catch (err) {
+    log?.(`integration resolve failed: ${id}: ${err?.message || err}`)
+    return null
+  }
+}
+
 /**
  * Read a token from a file path (`~/` expanded). Trims whitespace/CR/LF.
  * Returns `{ token, error, warning }`; on any problem `token` is '' and `error`
@@ -433,10 +484,10 @@ function tokenFromEnv(name) {
 
 /**
  * Resolve the Laya token. Precedence: `options.token` → `auth.tokenFile` →
- * `auth.tokenEnv` → none. A failing `tokenFile` logs its cause and falls
- * through to `tokenEnv` instead of disabling auth.
+ * `auth.tokenEnv` → `auth.type: "integration"` → none. A failing `tokenFile`
+ * logs its cause and falls through instead of disabling auth.
  */
-function resolveLayaToken(auth, optionToken, log) {
+async function resolveLayaToken(auth, optionToken, log, ctx) {
   const direct = typeof optionToken === 'string' ? optionToken.trim() : ''
   if (direct) return { ok: true, token: direct, source: 'options' }
   // Only an explicit `type: "none"` (or no auth block) skips token resolution.
@@ -453,16 +504,23 @@ function resolveLayaToken(auth, optionToken, log) {
   const name = auth.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
   const token = tokenFromEnv(name)
   if (token) return { ok: true, token, source: `env:${name}` }
+  if (auth.type === 'integration') {
+    const id = String(expandEnv(String(auth.integrationID ?? ''))).trim()
+    const integrated = await resolveIntegrationToken(ctx, id, log)
+    if (integrated) return { ok: true, token: integrated, source: `integration:${id}` }
+    return { ok: false, token: null, source: 'none', error: fileError || `integration unresolved: ${id || 'none'}` }
+  }
   if (fileError) return { ok: false, token: null, source: 'none', error: fileError }
   return { ok: false, token: null, source: 'none' }
 }
 
 /**
  * Resolve the fallback token. Precedence: inline `token`/`value` →
- * `auth.tokenFile` → `auth.tokenEnv` → none. A failing `tokenFile` falls
- * through to the fallback's own `tokenEnv`; the Laya token is never inherited.
+ * `auth.tokenFile` → `auth.tokenEnv` → `auth.type: "integration"` → none.
+ * A failing `tokenFile` falls through to the fallback's own sources; the Laya
+ * token is never inherited.
  */
-function resolveFallbackToken(auth, log) {
+async function resolveFallbackToken(auth, log, ctx) {
   if (auth?.type === 'none') return { ok: true, token: null, source: 'none' }
   const directValue = auth?.token ?? auth?.value
   const direct = typeof directValue === 'string' ? directValue.trim() : ''
@@ -479,6 +537,12 @@ function resolveFallbackToken(auth, log) {
   const name = auth?.tokenEnv ? String(expandEnv(String(auth.tokenEnv))).trim() : ''
   const token = tokenFromEnv(name)
   if (token) return { ok: true, token, source: `env:${name}` }
+  if (auth?.type === 'integration') {
+    const id = String(expandEnv(String(auth.integrationID ?? ''))).trim()
+    const integrated = await resolveIntegrationToken(ctx, id, log)
+    if (integrated) return { ok: true, token: integrated, source: `integration:${id}` }
+    return { ok: false, token: null, source: 'none', error: fileError || `integration unresolved: ${id || 'none'}` }
+  }
   if (fileError) return { ok: false, token: null, source: 'none', error: fileError }
   return { ok: false, token: null, source: 'none' }
 }
@@ -538,7 +602,7 @@ async function callLaya(config, prompt, token, log) {
     log?.('laya start')
     const res = await fetch(`${base.replace(/\/$/, '')}${c.path || '/v1/systemone'}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders(c.auth, token) },
+      headers: requestHeaders(c.auth, token, c.auth?.headers),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(Number(c.timeoutMs ?? 5000)),
     })
@@ -568,14 +632,14 @@ async function callLaya(config, prompt, token, log) {
   }
 }
 
-async function callFallback(config, prompt, log) {
+async function callFallback(config, prompt, log, ctx) {
   try {
     const f = config.classification?.fallback
     if (!f?.enabled) {
       log?.('fallback-model skip: disabled')
       return null
     }
-    const auth = resolveFallbackToken(f.auth, log)
+    const auth = await resolveFallbackToken(f.auth, log, ctx)
     if (!auth.ok) {
       log?.('fallback skipped: no auth')
       return null
@@ -594,7 +658,7 @@ async function callFallback(config, prompt, log) {
     log?.('fallback-model start')
     const res = await fetch(`${base.replace(/\/$/, '')}${f.path || '/v1/chat/completions'}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders(f.auth, auth.token) },
+      headers: requestHeaders(f.auth, auth.token, f.headers),
       body: JSON.stringify({
         model: f.model,
         messages: [
@@ -642,17 +706,27 @@ async function callFallback(config, prompt, log) {
  * @param {(msg: string) => void} [log] debug logger.
  * @returns {(prompt: string) => Promise<object|null>}
  */
-export function makeClassifier(config, tokenOrAuth, log) {
+export function makeClassifier(config, tokenOrAuth, log, ctx) {
   if (config.classification?.provider !== 'laya') {
     return async () => {
       log?.('laya skip: provider != laya')
       return null
     }
   }
-  const layaAuth = tokenOrAuth && typeof tokenOrAuth === 'object' && 'ok' in tokenOrAuth
+  const preResolved = tokenOrAuth && typeof tokenOrAuth === 'object' && 'ok' in tokenOrAuth
     ? tokenOrAuth
-    : resolveLayaToken(config.classification?.auth, tokenOrAuth, log)
+    : null
+  let layaAuthPromise = null
+  const resolveLayaAuth = () => {
+    if (!layaAuthPromise) {
+      layaAuthPromise = preResolved
+        ? Promise.resolve(preResolved)
+        : resolveLayaToken(config.classification?.auth, tokenOrAuth, log, ctx)
+    }
+    return layaAuthPromise
+  }
   return async (prompt) => {
+    const layaAuth = await resolveLayaAuth()
     let result = null
     if (layaAuth.ok) {
       result = await dedupe(
@@ -666,7 +740,7 @@ export function makeClassifier(config, tokenOrAuth, log) {
     if (result) return result
     return dedupe(
       classifierKey('fallback', config, prompt),
-      () => callFallback(config, prompt, log),
+      () => callFallback(config, prompt, log, ctx),
     )
   }
 }
@@ -820,7 +894,7 @@ async function routeHook(ctx, hook, summaryState) {
     const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
     const registry = await fetchRegistry(ctx)
     const layaEnabled = config.classification?.provider === 'laya'
-    const auth = resolveLayaToken(config.classification?.auth, ctx.options?.token, log)
+    const auth = await resolveLayaToken(config.classification?.auth, ctx.options?.token, log, ctx)
     if (debug) debugSummary(configPath, config, registry, auth.source, summaryState)
     if (layaEnabled && !auth.ok && debug) {
       debugLog(configPath, config, 'inactive: no token')
@@ -832,7 +906,7 @@ async function routeHook(ctx, hook, summaryState) {
       config,
       prompt,
       registry,
-      classify: layaEnabled ? makeClassifier(config, auth, log) : undefined,
+      classify: layaEnabled ? makeClassifier(config, auth, log, ctx) : undefined,
       log,
     })
     const latencyMs = Date.now() - started
