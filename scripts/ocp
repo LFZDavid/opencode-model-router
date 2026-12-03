@@ -6,8 +6,8 @@
 # --standalone starts a dedicated process that inherits this environment.
 set -euo pipefail
 
-usage() {
-  cat >&2 <<'EOF'
+usage_text() {
+  cat <<'EOF'
 ocp — run OpenCode with a model-router profile
 
 Usage:
@@ -22,8 +22,13 @@ Examples:
   ocp fast --model your-provider/your-model
 
 Exit codes:
-  64 usage error (missing/blank profile, --server not allowed)
+  0 usage shown (ocp -h | ocp --help)
+  64 usage error (missing/blank profile, profile starting with "-", --server)
 EOF
+}
+
+usage() {
+  usage_text >&2
 }
 
 die64() {
@@ -31,9 +36,15 @@ die64() {
   exit 64
 }
 
-if [ "$#" -eq 0 ]; then
-  usage
-  exit 64
+# Help wins in the profile slot before any validation, so `ocp --help --server`
+# prints usage and exits 0. Anywhere else it is forwarded to opencode.
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    -h|--help)
+      usage_text
+      exit 0
+      ;;
+  esac
 fi
 
 # The shared service would reuse another process's environment: forbid it in
@@ -45,6 +56,11 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ "$#" -eq 0 ]; then
+  usage
+  exit 64
+fi
 
 profile="$1"
 shift

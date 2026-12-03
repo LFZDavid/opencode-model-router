@@ -221,11 +221,81 @@ test('loadConfig: JSON null or array yields null (no crash, no routing)', () => 
   }
 })
 
+function ocpScript() {
+  return path.join(path.dirname(fileURLToPath(new URL('../index.js', import.meta.url))), 'scripts', 'ocp')
+}
+
 test('scripts/ocp: --server as first argument exits 64 before opencode runs', () => {
-  const script = path.join(path.dirname(fileURLToPath(new URL('../index.js', import.meta.url))), 'scripts', 'ocp')
   for (const args of [['--server'], ['--server=https://x']]) {
-    const run = spawnSync('bash', [script, ...args], { encoding: 'utf8' })
+    const run = spawnSync('bash', [ocpScript(), ...args], { encoding: 'utf8' })
     assert.equal(run.status, 64, `ocp ${args.join(' ')} must exit 64 (got ${run.status})`)
+  }
+})
+
+test('scripts/ocp: --server after the profile exits 64 too', () => {
+  for (const args of [['review', '--server'], ['review', '--server=https://x']]) {
+    const run = spawnSync('bash', [ocpScript(), ...args], { encoding: 'utf8' })
+    assert.equal(run.status, 64, `ocp ${args.join(' ')} must exit 64 (got ${run.status})`)
+  }
+})
+
+test('scripts/ocp: no argument prints usage on stderr and exits 64', () => {
+  const run = spawnSync('bash', [ocpScript()], { encoding: 'utf8' })
+  assert.equal(run.status, 64, `ocp with no argument must exit 64 (got ${run.status})`)
+  assert.ok(run.stderr.includes('Usage:'), 'usage must go to stderr')
+  assert.equal(run.stdout, '', 'stdout must stay empty on usage error')
+})
+
+test('scripts/ocp: blank profile prints usage on stderr and exits 64', () => {
+  const run = spawnSync('bash', [ocpScript(), '   '], { encoding: 'utf8' })
+  assert.equal(run.status, 64, `ocp '' must exit 64 (got ${run.status})`)
+  assert.ok(run.stderr.includes('Usage:'), 'usage must go to stderr')
+})
+
+test('scripts/ocp: -h and --help print usage on stdout and exit 0', () => {
+  for (const arg of ['-h', '--help']) {
+    const run = spawnSync('bash', [ocpScript(), arg], { encoding: 'utf8' })
+    assert.equal(run.status, 0, `ocp ${arg} must exit 0 (got ${run.status})`)
+    assert.ok(run.stdout.includes('Usage:'), 'usage must go to stdout')
+    assert.equal(run.stderr, '', 'stderr must stay empty on --help')
+  }
+})
+
+test('scripts/ocp: --help before --server still prints usage on stdout and exits 0', () => {
+  const run = spawnSync('bash', [ocpScript(), '--help', '--server'], { encoding: 'utf8' })
+  assert.equal(run.status, 0, `ocp --help --server must exit 0 (got ${run.status})`)
+  assert.ok(run.stdout.includes('Usage:'), 'usage must go to stdout')
+  assert.equal(run.stderr, '', 'stderr must stay empty on --help')
+})
+
+test('scripts/ocp: execs opencode --standalone with MODEL_ROUTER_PROFILE bound', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocp-stub-'))
+  try {
+    const out = path.join(dir, 'launch.txt')
+    const stub = path.join(dir, 'opencode')
+    fs.writeFileSync(stub, [
+      '#!/usr/bin/env bash',
+      'printf \'MODEL_ROUTER_PROFILE=%s\\n\' "$MODEL_ROUTER_PROFILE" > "$STUB_OUT"',
+      'printf \'ARGC:%s\\n\' "$#" >> "$STUB_OUT"',
+      'for arg in "$@"; do printf \'ARG:%s\\n\' "$arg" >> "$STUB_OUT"; done',
+      'exit 0',
+      '',
+    ].join('\n'))
+    fs.chmodSync(stub, 0o755)
+    const run = spawnSync('bash', [ocpScript(), 'review', '--model', 'x/y'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, STUB_OUT: out },
+    })
+    assert.equal(run.status, 0, `stub launch must succeed (stderr: ${run.stderr})`)
+    const lines = fs.readFileSync(out, 'utf8').split('\n')
+    assert.ok(lines.includes('MODEL_ROUTER_PROFILE=review'), `profile must be bound, got: ${lines.join(' | ')}`)
+    assert.ok(lines.includes('ARGC:3'), `--standalone and two args must be forwarded as 3 argv entries, got: ${lines.join(' | ')}`)
+    assert.ok(lines.includes('ARG:--standalone'), '--standalone must be its own argv entry')
+    assert.ok(lines.includes('ARG:--model'), '--model must be its own argv entry')
+    assert.ok(lines.includes('ARG:x/y'), 'model value must be its own argv entry')
+    assert.ok(!lines.some((l) => l.includes('--standalone --model')), 'args must not be joined into one entry')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -1786,6 +1856,7 @@ await testAsync('profile: unknown profile warns once and falls back to global co
     const first = { prompt: 'refactor this module' }
     const second = { prompt: 'refactor that module' }
     await beforeHook({ tool: 'subagent', input: first })
+    process.env.MODEL_ROUTER_PROFILE = ' nope'
     await beforeHook({ tool: 'subagent', input: second })
     assert.equal(first.model, 'p/sonnet', 'fallback global config still routes')
     assert.equal(second.model, 'p/sonnet')
@@ -1813,8 +1884,101 @@ await testAsync('profile: invalid profile name warns and never reads outside the
     const beforeHook = profileCtx(optionFile)
     const input = { prompt: 'refactor this module' }
     await beforeHook({ tool: 'subagent', input })
+    // Same name with surrounding whitespace must not produce a second warning.
+    process.env.MODEL_ROUTER_PROFILE = ' ../x'
+    await beforeHook({ tool: 'subagent', input: { prompt: 'bug in auth' } })
     assert.equal(input.model, 'p/sonnet', 'invalid profile falls back to global config')
-    assert.ok(warning.text().includes('not a valid profile name'))
+    const warns = warning.text().split('\n').filter((l) => l.includes('not a valid profile name'))
+    assert.equal(warns.length, 1, 'repeated invalid profile (padded or not) warns once')
+    assert.ok(warns[0].includes('../x'), 'warning names ../x')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: two distinct invalid names each warn exactly once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-two-invalid-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = dir
+
+    const beforeHook = profileCtx(optionFile)
+    process.env.MODEL_ROUTER_PROFILE = '../x'
+    const first = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input: first })
+    assert.equal(first.model, 'p/sonnet')
+
+    process.env.MODEL_ROUTER_PROFILE = '../y'
+    const second = { prompt: 'refactor that module' }
+    await beforeHook({ tool: 'subagent', input: second })
+    assert.equal(second.model, 'p/sonnet')
+
+    const warns = warning.text().split('\n').filter((l) => l.includes('not a valid profile name'))
+    assert.equal(warns.length, 2, 'two distinct invalid names each warn once')
+    assert.ok(warns.some((l) => l.includes('"../x"')), 'first warning names ../x')
+    assert.ok(warns.some((l) => l.includes('"../y"')), 'second warning names ../y')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: two distinct unknown names each warn exactly once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-two-missing-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES')
+  const warning = captureStderr()
+  try {
+    const profiles = path.join(dir, 'profiles')
+    fs.mkdirSync(profiles)
+    const optionFile = path.join(dir, 'option.json')
+    fs.writeFileSync(optionFile, JSON.stringify(baseConfig({
+      categories: { code: { balanced: ['p/sonnet'] }, default: { balanced: ['p/sonnet'] } },
+    })))
+    process.env.MODEL_ROUTER_PROFILES = profiles
+
+    const beforeHook = profileCtx(optionFile)
+    for (const name of ['nope', 'other']) {
+      process.env.MODEL_ROUTER_PROFILE = name
+      const input = { prompt: 'refactor this module' }
+      await beforeHook({ tool: 'subagent', input })
+      assert.equal(input.model, 'p/sonnet', 'fallback global config still routes')
+    }
+    const warns = warning.text().split('\n').filter((l) => l.includes('not found at'))
+    assert.equal(warns.length, 2, 'two distinct missing names each warn once')
+    assert.ok(warns.some((l) => l.includes('"nope"')), 'first warning names nope')
+    assert.ok(warns.some((l) => l.includes('"other"')), 'second warning names other')
+  } finally {
+    warning.restore()
+    restoreEnv(saved)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await testAsync('profile: selected config missing outside a profile warns once instead of silence', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-profile-no-config-'))
+  const saved = saveEnv('MODEL_ROUTER_PROFILE', 'MODEL_ROUTER_PROFILES', 'MODEL_ROUTER_CONFIG')
+  const warning = captureStderr()
+  try {
+    delete process.env.MODEL_ROUTER_PROFILE
+    delete process.env.MODEL_ROUTER_CONFIG
+    const missing = path.join(dir, 'absent.json')
+    const beforeHook = profileCtx(missing)
+    const input = { prompt: 'refactor this module' }
+    await beforeHook({ tool: 'subagent', input })
+    await beforeHook({ tool: 'subagent', input: { prompt: 'bug in auth' } })
+    assert.equal(input.model, undefined, 'no routing without a readable config (fail-open)')
+    const warns = warning.text().split('\n').filter((l) => l.includes('missing, unreadable or invalid JSON'))
+    assert.equal(warns.length, 1, 'config-missing warning emitted exactly once per activation')
+    assert.ok(warns[0].includes(missing), 'warning names the selected config path')
+    assert.ok(warns[0].includes('routing disabled'), 'warning states routing is disabled')
   } finally {
     warning.restore()
     restoreEnv(saved)
@@ -1841,7 +2005,7 @@ await testAsync('profile: invalid JSON fails open without routing', async () => 
     const input = { prompt: 'refactor this module' }
     await beforeHook({ tool: 'subagent', input })
     assert.equal(input.model, undefined, 'invalid JSON must not route')
-    assert.ok(warning.text().includes('not valid JSON'))
+    assert.ok(warning.text().includes('missing or unusable'))
   } finally {
     warning.restore()
     restoreEnv(saved)

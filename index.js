@@ -1131,24 +1131,35 @@ async function routeHook(ctx, hook, summaryState) {
 
     // Profile selection (MODEL_ROUTER_PROFILE) beats options.configPath but only
     // when the name is safe and the file exists; otherwise the historical chain
-    // applies unchanged. Warnings are emitted once per activation.
+    // (options.configPath → MODEL_ROUTER_CONFIG → local → user → default) applies
+    // unchanged. Warnings are emitted once per activation, deduped by status AND
+    // name/path so two distinct offenders each warn once.
     const profile = resolveProfileConfigPath()
     const optionConfigPath = ctx.options?.configPath
     if (profile.status === 'invalid') {
-      warnProfileOnce(summaryState, 'profile-invalid',
-        `MODEL_ROUTER_PROFILE="${profile.raw}" is not a valid profile name; using default config resolution`)
+      // JSON.stringify so a hostile value cannot inject newlines/ANSI into stderr.
+      // Dedup key trims like normalizeProfileName, so " ../x" and "../x" are one offender.
+      warnProfileOnce(summaryState, `profile-invalid:${String(profile.raw).trim()}`,
+        `MODEL_ROUTER_PROFILE=${JSON.stringify(String(profile.raw))} is not a valid profile name; using the normal config chain`)
     } else if (profile.status === 'missing') {
-      warnProfileOnce(summaryState, 'profile-missing',
-        `profile "${profile.normalized}" not found at ${profile.file}; using default config resolution`)
+      warnProfileOnce(summaryState, `profile-missing:${profile.normalized}`,
+        `profile "${profile.normalized}" not found at ${JSON.stringify(String(profile.file))}; using the normal config chain`)
     } else if (profile.status === 'ok' && typeof optionConfigPath === 'string' && optionConfigPath.trim()) {
-      warnProfileOnce(summaryState, 'profile-overrides-option',
-        `profile "${profile.normalized}" overrides options.configPath="${optionConfigPath.trim()}"`)
+      warnProfileOnce(summaryState, `profile-overrides-option:${profile.normalized}`,
+        `profile "${profile.normalized}" overrides options.configPath=${JSON.stringify(String(optionConfigPath.trim()))}`)
     }
     const configPath = resolveConfigPath(optionConfigPath, profile.status === 'ok' ? profile.file : undefined)
     const loaded = loadConfig(configPath)
     if (profile.status === 'ok' && !loaded) {
-      warnProfileOnce(summaryState, 'profile-invalid-json',
-        `profile "${profile.normalized}" at ${path.resolve(configPath)} is not valid JSON; routing disabled`)
+      warnProfileOnce(summaryState, `profile-invalid-json:${profile.normalized}`,
+        `profile "${profile.normalized}" at ${JSON.stringify(path.resolve(configPath))} is missing or unusable; routing disabled`)
+      return
+    }
+    if (!loaded) {
+      // Config selected outside a profile: missing, unreadable or invalid JSON.
+      // Fail-open (no routing) but say so once instead of returning silently.
+      warnProfileOnce(summaryState, `config-unreadable:${path.resolve(configPath)}`,
+        `config at ${JSON.stringify(path.resolve(configPath))} is missing, unreadable or invalid JSON; routing disabled (fail-open)`)
       return
     }
     const config = applyOptions(loaded, ctx.options)
