@@ -25,6 +25,7 @@ import {
   activateProfile,
   showProfile,
 } from '../index.js'
+import * as sidebar from '../sidebar-data.js'
 
 const TMP_BASE = path.join(os.tmpdir(), 'opencode-router-tests')
 fs.mkdirSync(TMP_BASE, { recursive: true })
@@ -2385,6 +2386,137 @@ await testAsync('model_router_profile: factory configPath option overrides MODEL
     }
   } finally {
     for (const d of [alphaDir, betaDir, cfgDir]) fs.rmSync(d, { recursive: true, force: true })
+  }
+})
+
+// ── sidebar-data (TUI) ─────────────────────────────────────────────────────
+
+test('sidebar-data: readProfileNames sorts and filters *.json profiles', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-profiles-'))
+  try {
+    for (const file of ['zeta.json', 'alpha.json', 'beta.json', 'bad name.json', '.json', '..json', 'notes.txt']) {
+      fs.writeFileSync(path.join(dir, file), '{}')
+    }
+    fs.mkdirSync(path.join(dir, 'dir.json'))
+    fs.symlinkSync(path.join(dir, 'missing-target.json'), path.join(dir, 'broken.json'))
+    assert.deepEqual(sidebar.readProfileNames(dir), ['alpha', 'beta', 'zeta'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: readProfileNames includes symlinked *.json profiles', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-symlink-'))
+  const target = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-symlink-target-'))
+  try {
+    const real = path.join(target, 'alpha.json')
+    fs.writeFileSync(real, '{}')
+    fs.symlinkSync(real, path.join(dir, 'linked.json'))
+    assert.deepEqual(sidebar.readProfileNames(dir), ['linked'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(target, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: readProfileNames returns [] for a missing directory', () => {
+  assert.deepEqual(sidebar.readProfileNames(path.join(TMP_BASE, 'sidebar-missing-dir')), [])
+})
+
+test('sidebar-data: profilesDir expands ~ in MODEL_ROUTER_PROFILES', () => {
+  assert.equal(sidebar.expandHome('~'), os.homedir())
+  assert.equal(sidebar.profilesDir({ MODEL_ROUTER_PROFILES: ' ~/profiles ' }), path.join(os.homedir(), 'profiles'))
+  assert.equal(sidebar.expandHome('/absolute/profiles'), '/absolute/profiles')
+})
+
+test('sidebar-data: activeProfile prefers MODEL_ROUTER_PROFILE and strips .json', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-launch-'))
+  try {
+    fs.writeFileSync(path.join(dir, 'review.json'), '{}')
+    assert.deepEqual(
+      sidebar.activeProfile({ MODEL_ROUTER_PROFILE: ' review.json ', MODEL_ROUTER_PROFILES: dir }),
+      { name: 'review', source: 'launch' },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: activeProfile does not launch a MODEL_ROUTER_PROFILE whose file is missing', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-launch-missing-'))
+  try {
+    assert.deepEqual(
+      sidebar.activeProfile({
+        MODEL_ROUTER_PROFILE: 'missing',
+        MODEL_ROUTER_PROFILES: dir,
+        MODEL_ROUTER_CONFIG: path.join(dir, 'missing.json'),
+      }),
+      { name: '', source: 'none' },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: activeProfile reports a global config symlinked into the profiles dir', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-global-'))
+  try {
+    const profile = path.join(dir, 'alpha.json')
+    const config = path.join(dir, 'model-router.config.json')
+    fs.writeFileSync(profile, '{}')
+    fs.symlinkSync(profile, config)
+    assert.deepEqual(
+      sidebar.activeProfile({ MODEL_ROUTER_PROFILES: dir, MODEL_ROUTER_CONFIG: config }),
+      { name: 'alpha', source: 'global' },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: activeProfile uses XDG_CONFIG_HOME global config symlinked into the profiles dir', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-xdg-profiles-'))
+  const xdg = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-xdg-config-'))
+  try {
+    const profile = path.join(dir, 'alpha.json')
+    const configDir = path.join(xdg, 'opencode')
+    fs.writeFileSync(profile, '{}')
+    fs.mkdirSync(configDir, { recursive: true })
+    fs.symlinkSync(profile, path.join(configDir, 'model-router.config.json'))
+    assert.deepEqual(
+      sidebar.activeProfile({ MODEL_ROUTER_PROFILES: dir, XDG_CONFIG_HOME: xdg }),
+      { name: 'alpha', source: 'global' },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(xdg, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: activeProfile is none without a launch profile or profiles-dir config', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-none-'))
+  try {
+    assert.deepEqual(
+      sidebar.activeProfile({ MODEL_ROUTER_PROFILES: dir, MODEL_ROUTER_CONFIG: path.join(dir, 'missing.json') }),
+      { name: '', source: 'none' },
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sidebar-data: activeProfile does not launch an invalid MODEL_ROUTER_PROFILE', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'sidebar-invalid-'))
+  try {
+    const result = sidebar.activeProfile({
+      MODEL_ROUTER_PROFILE: '../x',
+      MODEL_ROUTER_PROFILES: dir,
+      MODEL_ROUTER_CONFIG: path.join(dir, 'missing.json'),
+    })
+    assert.notEqual(result.source, 'launch')
+    assert.deepEqual(result, { name: '', source: 'none' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

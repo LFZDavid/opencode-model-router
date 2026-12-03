@@ -18,3 +18,8 @@ jobs:
         run: node test/router.test.js
       - name: Validate config.json
         run: jq empty config.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1
+      - name: TUI entry syntax
+        run: bun build tui.jsx --target node --external '@opencode/plugin/*' --external '@opentui/*' --external 'solid-js'
