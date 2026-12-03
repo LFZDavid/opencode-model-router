@@ -230,6 +230,12 @@ Put `ocp` on your `PATH`:
 ln -s "$(pwd)/scripts/ocp" ~/.local/bin/ocp
 ```
 
+### TUI sidebar
+
+The package exposes a TUI entry at `./tui` (`tui.jsx`), loaded by the OpenCode TUI plugin host. It appends a **session sidebar** section only — there is no global/home sidebar and no Desktop surface.
+
+The section shows `Model Router`, then `active: <name> (launch)` when `MODEL_ROUTER_PROFILE` is bound to the process, or `active: <name> (global)` when `model-router.config.json` is a symlink resolving into the profiles directory, else `active: global`. It lists the profiles from `<profilesDir>` (sorted) with `*` on the active one, or `no profiles`. It reads the environment and profiles directory when the session sidebar mounts. A launch-bound profile is fixed for the process; a global config switch appears on the next session sidebar mount.
+
 ## Profile inheritance (`extends`)
 
 A profile can carry only the distribution (`categories`, `rules`, `defaultCategory`) and inherit the infrastructure (`classification`, `audit`, `debug`) from a base file. `extends` is a string path resolved relative to the **real path of the active config file (symlinks followed)** — when `model-router.config.json` is a symlink into `model-router.profiles/`, a relative `../` resolves from the profile's directory, not the symlink's. A leading `~/` and `{env:VAR}` are expanded.
