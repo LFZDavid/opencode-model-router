@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.2.7]
+
+### Docs
+- Use `#master` in every install spec: the default branch of this repository is `master`, and the previous `main`-branch spec failed to resolve (it fell back to SSH and reported a misleading `Permission denied (publickey)`).
+- Rewrite the README quick start: one-line `opencode.json` entry, copy `config.json` to `~/.config/opencode/model-router.config.json` and replace the `your-provider/...` refs with models listed by `opencode api GET /api/model`, restart and verify `loaded: config=… unknown=[]`, and note that `#master` tracks the branch (may break) while a `#vX.Y.Z` tag freezes it.
+
 ## [0.2.6]
 
 ### Fixed
@@ -29,7 +35,7 @@ All notable changes to this project. Format: [Keep a Changelog](https://keepacha
 - Token precedence updated to `options.token` → `auth.tokenFile` → `auth.tokenEnv` → none. The `loaded:` summary reports `token=options`, `token=file:<path>`, `token=env:<NAME>`, or `token=none`.
 - `classification.fallback.auth` accepts its own `tokenFile`/`tokenEnv`; it still never inherits the Laya token.
 - Default user config at `$XDG_CONFIG_HOME/opencode/model-router.config.json` (`~/.config/opencode/model-router.config.json`), read after `config.local.json` and before the shipped `config.json`. No file is created; a missing file is skipped.
-- One-line GitHub install: `{"plugins": ["github:LFZDavid/opencode-model-router#main"]}` needs no options when the user config exists.
+- One-line GitHub install: `{"plugins": ["github:LFZDavid/opencode-model-router#master"]}` needs no options when the user config exists.
 
 ### Fixed
 - A missing, unreadable, or empty `tokenFile` no longer disables auth on its own: the plugin logs the cause (`tokenFile unreadable: <path>` / `tokenFile empty: <path>` or `tokenFile empty`) and falls through to `tokenEnv`. Delegations are never blocked; the content is never printed.

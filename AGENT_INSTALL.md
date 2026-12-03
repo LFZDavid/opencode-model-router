@@ -72,10 +72,10 @@ If that directory exists **and** the check above returned `1`, delete the auto-s
 
 ### 2.1 Add the plugin entry
 
-Preferred, unpinned (follows `main`, picks up fixes on reload):
+Preferred, unpinned (follows `master`, picks up fixes on reload; the `main` ref does not exist in this repo and fails to resolve):
 
 ```bash
-opencode plugin add 'github:LFZDavid/opencode-model-router#main'
+opencode plugin add 'github:LFZDavid/opencode-model-router#master'
 ```
 
 Frozen version (recommended for a user machine — resolve the latest released tag first):
@@ -87,7 +87,7 @@ printf 'pin: %s\n' "$TAG"
 opencode plugin add "github:LFZDavid/opencode-model-router#$TAG"
 ```
 
-If `git` is unavailable for the tag lookup, use `#main` instead. If the CLI is unavailable, add the entry by hand — the global config key is **`plugins`** (array), each entry a string or `{ "package": ..., "options": {...} }`:
+If `git` is unavailable for the tag lookup, use `#master` instead. If the CLI is unavailable, add the entry by hand — the global config key is **`plugins`** (array), each entry a string or `{ "package": ..., "options": {...} }`:
 
 ```json
 {

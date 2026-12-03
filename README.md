@@ -12,22 +12,55 @@ OpenCode V2 plugin that routes `subagent`/`task` delegations from prompt context
 
 Any lookup failure continues to the next step.
 
+## Quick start
+
+1. Add one line to `opencode.json`:
+
+   ```json
+   {
+     "plugins": ["github:LFZDavid/opencode-model-router#master"]
+   }
+   ```
+
+2. Create the router config by copying the shipped `config.json`, then replace every `your-provider/...` ref with a model available to this instance:
+
+   ```bash
+   mkdir -p ~/.config/opencode
+   cp /path/to/opencode-model-router/config.json ~/.config/opencode/model-router.config.json
+   opencode api GET /api/model | jq -r '.data[] | "\(.providerID)/\(.modelID)"'
+   $EDITOR ~/.config/opencode/model-router.config.json
+   ```
+
+3. Enable debug in that config (`"debug": { "enabled": true, "path": "/home/<user>/.local/state/opencode-model-router/debug.log" }`), restart, and check the startup line:
+
+   ```bash
+   mkdir -p ~/.local/state/opencode-model-router
+   opencode service restart
+   tail -n 20 ~/.local/state/opencode-model-router/debug.log   # or the configured debug.path
+   ```
+
+   Expect `loaded: config=… unknown=[]`.
+
+4. `#master` tracks the branch: each reload picks up the latest code and may break. To freeze a release, pin a tag instead, e.g. `github:LFZDavid/opencode-model-router#v0.2.6`.
+
+Details on each packaging method, options, and configuration follow.
+
 ## Installation
 
 Add the plugin to `opencode.json`:
 
 ```json
 {
-  "plugins": ["github:LFZDavid/opencode-model-router#main"]
+  "plugins": ["github:LFZDavid/opencode-model-router#master"]
 }
 ```
 
-No options are required if the [user config](#configure) exists. `#main` follows the branch, so each reload picks up the latest code; pin `#vX.Y.Z` instead to freeze a version.
+No options are required if the [user config](#configure) exists. `#master` follows the branch, so each reload picks up the latest code; pin `#vX.Y.Z` instead to freeze a version.
 
 | Method | Entry | Clone required | Update mode |
 | --- | --- | --- | --- |
 | GitHub tag | `github:LFZDavid/opencode-model-router#v0.2.3` | No; OpenCode fetches it | Select a new tag |
-| GitHub branch | `github:LFZDavid/opencode-model-router#main` | No; OpenCode fetches it | Refresh the cached checkout |
+| GitHub branch | `github:LFZDavid/opencode-model-router#master` | No; OpenCode fetches it | Refresh the cached checkout |
 | GitHub SHA | `github:LFZDavid/opencode-model-router#<sha>` | No; OpenCode fetches it | Select a new commit SHA |
 | Local directory | `/absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
 | File URL | `file:///absolute/path/opencode-model-router` | Yes, if not present | Pull or edit that directory |
@@ -69,7 +102,7 @@ The user config can also carry the Laya credential, so no plugin `options` is ne
 }
 ```
 
-With `~/.laya-token` holding the value and mode `0600`, the install stays `{"plugins": ["github:LFZDavid/opencode-model-router#main"]}`. The plugin reads the file itself on each activation.
+With `~/.laya-token` holding the value and mode `0600`, the install stays `{"plugins": ["github:LFZDavid/opencode-model-router#master"]}`. The plugin reads the file itself on each activation.
 
 ### Fallback classifier reusing an OpenCode integration
 
@@ -101,7 +134,7 @@ Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 
 ### Alternative configuration
 
-- **Explicit file** — `{"plugins": [{"package": "github:LFZDavid/opencode-model-router#main", "options": {"configPath": "~/.config/opencode/router.json"}}]}` (`{file:...}` expansion applies to options).
+- **Explicit file** — `{"plugins": [{"package": "github:LFZDavid/opencode-model-router#master", "options": {"configPath": "~/.config/opencode/router.json"}}]}` (`{file:...}` expansion applies to options).
 - **Env var** — set `MODEL_ROUTER_CONFIG=/absolute/path/config.json` in the OpenCode process environment.
 - **Local clone** — add `/absolute/path/opencode-model-router` as a plugin and edit `config.local.json` or `config.json` in that directory.
 - **Hosted Laya** — see the example below (add `baseUrl`, `path` and `token` options; keep the credential outside `opencode.json`).
