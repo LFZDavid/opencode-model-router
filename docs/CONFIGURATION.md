@@ -44,8 +44,36 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 
 ### `enabled`
 - Type: boolean. Default: `true` (any value other than `false` keeps routing on).
-- Effect: `false` disables the plugin: no decision, no `input.model` change, no audit or debug write.
+- Effect: `false` disables **dynamic routing only**: no Laya/fallback call, no decision, no `input.model` change, no audit or debug write from the hook. The static `roles`/`agents` assignment and root default are still applied at startup.
 - Example: `"enabled": true`
+
+### `roles`
+- Type: object `{ [roleName]: string }`. Default: none (`roles` absent → static assignment is a no-op).
+- Effect: model refs per role, applied at OpenCode startup. Recognised role names (8): `small_low`, `small_medium`, `small_high`, `default_medium`, `default_high`, `code_high`, `vision_medium`, `large`.
+- Ref format: `provider/model` or `provider/model#variant`. `{env:VAR}` is expanded; a variant omitted means the model's default. Refs are used as written (static assignment does not check the live registry).
+- Root default: the active profile's `roles.default_high` is applied as OpenCode's root default model via `ctx.model.transform` (`editor.default.set(providerID, modelID)`), **without its variant** — OpenCode has no variant slot on the root default. Put variants on agents through `agents`.
+- Example:
+  ```json
+  "roles": {
+    "small_low": "your-provider/small#low",
+    "default_high": "your-provider/general#high",
+    "code_high": "your-provider/code#high"
+  }
+  ```
+
+### `agents`
+- Type: object `{ [agentId]: roleName }`. Default: none (every agent keeps OpenCode's default/inherited model).
+- Effect: at startup, each agent id mapped to a role gets that role's model (`provider/model#variant`) via `ctx.agent.transform`, overriding `opencode.json`'s agent `model`/`variant`. The reference config maps 29 agents.
+- Fail-open per agent: an agent absent from `agents` keeps OpenCode's default/inherited model; an unknown role, missing or malformed ref is skipped (debug line `static skip agent=<id> role=<role>: <reason>`); an unknown agent id at runtime is skipped (`static skip agent=<id>: unknown agent`). Invalid refs and missing `ctx.agent.transform`/`ctx.model.transform` APIs never crash the plugin.
+- Example:
+  ```json
+  "agents": {
+    "opencode-expert": "default_medium",
+    "explorer": "small_low"
+  }
+  ```
+
+> ⚠️ **Profile switching requires an OpenCode restart or reload.** `roles`/`agents` and the root default are read once at startup. `scripts/router-profile.sh <name>`, `model_router_profile action=switch` and `ocp` change the active config, but only dynamic routing picks the new profile up immediately; restart/reload to apply static assignment.
 
 ### `defaultCategory`
 - Type: string. Default: `"default"`.
@@ -203,7 +231,7 @@ Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|f
 
 ## Base + profiles
 
-Keep the infrastructure (`classification`, `audit`, `debug`) in a local base file and the distribution (`categories`, `rules`, `defaultCategory`) in profiles that inherit it. See [Recommended layout: base + profiles](../README.md#recommended-layout-base--profiles) for the tree and commands, plus the shipped `examples/base.example.json` and `examples/profile.example.json`.
+Keep the infrastructure (`classification`, `audit`, `debug`) in a local base file and the distribution (`categories`, `rules`, `defaultCategory`, and optionally `roles`/`agents`) in profiles that inherit it. See [Recommended layout: base + profiles](../README.md#recommended-layout-base--profiles) for the tree and commands, plus the shipped `examples/base.example.json` and `examples/profile.example.json`.
 
 Three rules:
 

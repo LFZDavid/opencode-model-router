@@ -2,6 +2,15 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.6.0]
+
+### Added
+- Static per-agent model assignment from the active profile: `roles` (8 keys: `small_low`, `small_medium`, `small_high`, `default_medium`, `default_high`, `code_high`, `vision_medium`, `large`) and `agents` (agent id → role name). Each value is a `provider/model[#variant]` ref; per-agent models are applied at startup through `ctx.agent.transform`.
+- Root default model: set at startup from `roles.default_high` through `ctx.model.transform` (`editor.default.set(providerID, modelID)`), without a variant (OpenCode has no variant slot on the root default).
+- `enabled: false` now disables only dynamic routing (Laya/rules/hook); the static `roles`/`agents` assignment is still applied.
+- Fail-open per agent: an agent absent from `agents` keeps OpenCode's default/inherited model, an unknown role or malformed ref is skipped and only logged in debug (`static skip …`), and a missing `roles` object is a no-op. No crash on invalid refs or missing transform APIs.
+- Docs: README "Static model assignment", `docs/CONFIGURATION.md` `roles`/`agents` reference, `docs/GUIDE.md` note that changing a profile requires restarting/reloading OpenCode for the static assignment to take effect.
+
 ## [0.5.0]
 
 ### Added

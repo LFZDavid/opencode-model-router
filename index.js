@@ -409,6 +409,56 @@ export function pickCandidate(category, level, categories, registry) {
   return { ref: null, rejected }
 }
 
+/**
+ * Static per-agent model assignment derived from profile `roles`/`agents`.
+ * Pure: no filesystem/registry/network. References use `provider/model[#variant]`;
+ * an empty/absent variant is omitted (variant `default` is preserved).
+ * `agents` maps an agent id to a role name; unknown/absent agents and
+ * malformed refs are skipped (fail-open per agent), never thrown.
+ * No `roles` object → no-op (`{ defaultRef: null, agents: [], skipped: [] }`).
+ * @param {object|null} config loaded config with `roles` and optional `agents`.
+ * @returns {{defaultRef: {providerID: string, modelID: string}|null, agents: Array<{id: string, model: {providerID: string, id: string, variant?: string}}>, skipped: Array<{id: string, role: string, reason: string}>}}
+ */
+export function planStaticAssignment(config) {
+  if (!isPlainObject(config) || !isPlainObject(config.roles)) {
+    return { defaultRef: null, agents: [], skipped: [] }
+  }
+  const roles = config.roles
+  const agentMap = isPlainObject(config.agents) ? config.agents : {}
+  const skipped = []
+  const parseRole = (roleName) => {
+    const raw = roles[roleName]
+    if (typeof raw !== 'string' || !raw.trim()) return { reason: 'role ref missing' }
+    const parsed = parseRef(expandEnv(raw.trim()))
+    if (!parsed) return { reason: 'malformed ref' }
+    return { parsed }
+  }
+  const def = roles.default_high
+  let defaultRef = null
+  if (typeof def === 'string' && def.trim()) {
+    const parsed = parseRef(expandEnv(def.trim()))
+    // Root default never carries a variant (ModelEditor.default.set has no variant slot).
+    if (parsed) defaultRef = { providerID: parsed.providerID, modelID: parsed.modelID }
+  }
+  const agents = []
+  for (const [id, roleName] of Object.entries(agentMap)) {
+    if (!id) continue
+    if (typeof roleName !== 'string' || !roleName.trim()) {
+      skipped.push({ id, role: String(roleName ?? ''), reason: 'role name missing' })
+      continue
+    }
+    const { parsed, reason } = parseRole(roleName)
+    if (!parsed) {
+      skipped.push({ id, role: roleName, reason })
+      continue
+    }
+    const model = { providerID: parsed.providerID, id: parsed.modelID }
+    if (parsed.variant) model.variant = parsed.variant
+    agents.push({ id, model })
+  }
+  return { defaultRef, agents, skipped }
+}
+
 const memCache = new Map()
 
 // In-flight dedup shared across plugin instances (config reloads register the
@@ -1378,6 +1428,70 @@ async function routeHook(ctx, hook, summaryState) {
  * @param {object} ctx OpenCode plugin context.
  * @returns {Effect} effect registering the hook.
  */
+/**
+ * Applies the active profile's static assignment (`roles`/`agents`): per-agent
+ * models via `ctx.agent.transform`, root default via `ctx.model.transform`.
+ * Independent of `enabled:false` (that flag only disables dynamic routing/Laya).
+ * Fail-open: any configuration/API error is swallowed; skipped entries go to debug log.
+ * Must be called inside the plugin's `Effect.gen` so `yield*` registers transforms.
+ * @param {object} ctx plugin context.
+ * @param {string|undefined} optionConfigPath plugin option `configPath`.
+ * @returns {Generator} generator yielding transform registrations.
+ */
+function* applyStaticAssignmentGen(ctx, optionConfigPath) {
+  let config = null
+  let configPath = null
+  try {
+    const profile = resolveProfileConfigPath()
+    configPath = resolveConfigPath(optionConfigPath, profile.status === 'ok' ? profile.file : undefined)
+    config = applyOptions(loadConfig(configPath), ctx.options)
+  } catch {
+    return
+  }
+  if (!isPlainObject(config) || !isPlainObject(config.roles)) return
+  const plan = planStaticAssignment(config)
+  const debug = debugOn(config)
+  const log = debug ? (msg) => debugLog(configPath, config, msg) : undefined
+  for (const s of plan.skipped) log?.(`static skip agent=${s.id} role=${s.role}: ${s.reason}`)
+
+  if (plan.defaultRef && typeof ctx.model?.transform === 'function') {
+    const { providerID, modelID } = plan.defaultRef
+    try {
+      yield* ctx.model.transform((editor) => {
+        try {
+          editor.default.set(providerID, modelID)
+          log?.(`static default=${providerID}/${modelID}`)
+        } catch (err) {
+          log?.(`static default skip: ${err?.message || err}`)
+        }
+      })
+    } catch (err) {
+      log?.(`static default transform error: ${err?.message || err}`)
+    }
+  }
+
+  if (plan.agents.length && typeof ctx.agent?.transform === 'function') {
+    try {
+      yield* ctx.agent.transform((editor) => {
+        for (const { id, model } of plan.agents) {
+          try {
+            if (typeof editor.get === 'function' && !editor.get(id)) {
+              log?.(`static skip agent=${id}: unknown agent`)
+              continue
+            }
+            editor.update(id, (agent) => { agent.model = { ...model } })
+            log?.(`static agent=${id} model=${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ''}`)
+          } catch (err) {
+            log?.(`static skip agent=${id}: ${err?.message || err}`)
+          }
+        }
+      })
+    } catch (err) {
+      log?.(`static agent transform error: ${err?.message || err}`)
+    }
+  }
+}
+
 export const ModelRouterPlugin = (ctx) => {
   // Per-activation state: a hot reload creates a fresh activation, so `loaded:`
   // is emitted once per activation rather than once per module.
@@ -1387,6 +1501,7 @@ export const ModelRouterPlugin = (ctx) => {
   // routeHook read (`resolveConfigPath(optionConfigPath)`).
   const optionConfigPath = ctx.options?.configPath
   return Effect.gen(function* () {
+    yield* applyStaticAssignmentGen(ctx, optionConfigPath)
     yield* ctx.tool.hook('execute.before', (hook) =>
       Effect.promise(() => routeHook(ctx, hook, summaryState).catch(() => {})),
     )

@@ -12,6 +12,38 @@ OpenCode V2 plugin that routes `subagent`/`task` delegations from prompt context
 
 Any lookup failure continues to the next step.
 
+## Static model assignment (`roles` / `agents`)
+
+Besides dynamic routing of `task`/`subagent` delegations, the active profile can assign models and variants to agents statically at OpenCode startup.
+
+- `roles` — object with up to 8 keys: `small_low`, `small_medium`, `small_high`, `default_medium`, `default_high`, `code_high`, `vision_medium`, `large`. Each value is a model ref `provider/model` or `provider/model#variant` (`{env:VAR}` expanded).
+- `agents` — object mapping an **agent id** (e.g. `opencode-expert`, 29 entries in the reference config) to a role name from `roles`.
+- Each mapped agent gets its model (and optional `#variant`) through `ctx.agent.transform` at startup.
+- The **root default** model comes from `roles.default_high`, applied through `ctx.model.transform` (`editor.default.set(providerID, modelID)`), **without** its variant: OpenCode has no variant slot on the root default, so put variants on agents instead.
+- `enabled: false` disables only the dynamic routing (Laya, fallback, rules, `execute.before` hook); the static `roles`/`agents` assignment is still applied.
+- **Fail-open** per agent: an agent absent from `agents` keeps OpenCode's default/inherited model; an unknown role, missing or malformed ref is skipped and logged only in debug (`static skip agent=…`); a missing `roles` object is a no-op. Invalid refs and missing transform APIs never crash the plugin.
+
+```json
+{
+  "roles": {
+    "small_low": "your-provider/small#low",
+    "small_medium": "your-provider/small#medium",
+    "small_high": "your-provider/small#high",
+    "default_medium": "your-provider/general#medium",
+    "default_high": "your-provider/general#high",
+    "code_high": "your-provider/code#high",
+    "vision_medium": "your-provider/vision#medium",
+    "large": "your-provider/large#high"
+  },
+  "agents": {
+    "opencode-expert": "default_medium",
+    "explorer": "small_low"
+  }
+}
+```
+
+> ⚠️ Changing the active profile (symlink switch, `model_router_profile action=switch`, `ocp`) requires an OpenCode **restart or reload** for the static `roles`/`agents` assignment and root default to take effect — they are read once at startup. Dynamic routing still re-reads the config on every delegation, so its changes apply immediately.
+
 ## Quick start
 
 1. Add one line to `opencode.json`:
@@ -154,7 +186,7 @@ Token precedence: `options.token` → `auth.tokenFile` → `auth.tokenEnv` →
 
 ## Recommended layout: base + profiles
 
-Split the configuration in two files: a **base** holding the infrastructure of one machine (Laya URL, auth, audit and debug paths) and **profiles** holding only the model distribution (`categories`, `rules`, `defaultCategory`). The base changes rarely and stays per host; profiles are small and safe to version, so several machines can share the same routing without copying secrets or URLs. The shipped [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) start from placeholders only. For the full walkthrough (prerequisites, base, first profile, activation, verification, switching), see [`docs/GUIDE.md`](docs/GUIDE.md).
+Split the configuration in two files: a **base** holding the infrastructure of one machine (Laya URL, auth, audit and debug paths) and **profiles** holding only the model distribution (`categories`, `rules`, `defaultCategory`, and optionally `roles`/`agents` for static assignment). The base changes rarely and stays per host; profiles are small and safe to version, so several machines can share the same routing without copying secrets or URLs. The shipped [`examples/base.example.json`](examples/base.example.json) and [`examples/profile.example.json`](examples/profile.example.json) start from placeholders only. For the full walkthrough (prerequisites, base, first profile, activation, verification, switching), see [`docs/GUIDE.md`](docs/GUIDE.md).
 
 Target tree:
 
@@ -190,7 +222,7 @@ scripts/router-profile.sh --check
 
 ## Switching configurations
 
-Keep several configs (for example one per Laya endpoint or per machine) as profiles outside the repository, then switch without editing `opencode.json` or restarting OpenCode. The plugin re-reads the active config on every delegation, so a switch takes effect immediately.
+Keep several configs (for example one per Laya endpoint or per machine) as profiles outside the repository, then switch without editing `opencode.json`. The plugin re-reads the active config on every delegation, so dynamic routing takes effect immediately; **static `roles`/`agents` assignment and the root default are read at startup — restart or reload OpenCode after switching profiles** to apply them.
 
 ```bash
 PROFILES="$HOME/.config/opencode/model-router.profiles"
@@ -210,7 +242,7 @@ scripts/router-profile.sh --check        # validate every ref against the live c
 
 ### Switching from inside OpenCode
 
-The plugin also exposes a native `model_router_profile` tool, so a `github:LFZDavid/opencode-model-router#master` install (which does **not** ship `scripts/`) can still switch profiles — no shell, no restart:
+The plugin also exposes a native `model_router_profile` tool, so a `github:LFZDavid/opencode-model-router#master` install (which does **not** ship `scripts/`) can still switch profiles — no shell needed. Dynamic routing applies immediately; restart/reload OpenCode for the static `roles`/`agents` assignment (above):
 
 ```
 model_router_profile action=ls                      # list profiles, * marks the active one

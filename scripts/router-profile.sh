@@ -15,7 +15,7 @@ Usage:
   router-profile <name>             activate <profiles>/<name>.json
   router-profile <name> --force     overwrite a regular file at the target path
   router-profile show               show active profile summary
-  router-profile --check            validate refs/variants against the live registry
+  router-profile --check            validate refs/variants (categories + roles) and agent role names against the live registry
   router-profile --help | -h        this help
 
 Paths:
@@ -169,7 +169,25 @@ check_refs() {
         bad=$((bad + 1))
       fi
     fi
-  done < <(jq -r '.categories // {} | .[][]? | .[]? | select(type == "string")' <<<"$merged" | sort -u)
+  done < <(
+    {
+      jq -r '.categories // {} | .[][]? | .[]? | select(type == "string")' <<<"$merged"
+      jq -r '.roles // {} | to_entries[] | select(.value | type == "string") | .value' <<<"$merged"
+    } | sort -u
+  )
+
+  declare -A roles=()
+  while IFS= read -r role; do
+    [[ -n "$role" ]] && roles["$role"]=1
+  done < <(jq -r '(.roles // {}) | keys[]' <<<"$merged")
+
+  while IFS=$'\t' read -r agent role; do
+    [[ -n "$agent" ]] || continue
+    if [[ -z "${roles[$role]+x}" ]]; then
+      printf 'MISSING role    %s -> %s\n' "$agent" "$role"
+      bad=$((bad + 1))
+    fi
+  done < <(jq -r '.agents // {} | to_entries[] | select(.value | type == "string") | "\(.key)\t\(.value)"' <<<"$merged")
 
   if ((bad > 0)); then
     printf '%d invalid ref(s)\n' "$bad" >&2

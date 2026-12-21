@@ -212,6 +212,7 @@ distribution and points back at the base.
 - `defaultCategory` — the last-resort category when nothing else matches; its `balanced` list is used.
 - `categories.<cat>.<level>` — `economy` / `balanced` / `premium`, each an ordered list of refs.
 - `rules.strong` / `rules.weak` — prompt keywords → category, case-insensitive substring; object key order is priority. Use `{}` to disable.
+- `roles` / `agents` (optional) — static assignment applied at OpenCode startup. `roles` holds 8 recognised roles (`small_low`, `small_medium`, `small_high`, `default_medium`, `default_high`, `code_high`, `vision_medium`, `large`) as `provider/model[#variant]` refs; `agents` maps agent ids to role names (`ctx.agent.transform`). The root default comes from `roles.default_high` **without** its variant (`ctx.model.transform`). `enabled: false` still applies `roles`/`agents` (it only disables dynamic routing); invalid refs or unknown roles are skipped per agent (fail-open). See [`CONFIGURATION.md`](CONFIGURATION.md#roles).
 
 ### Choosing refs
 
@@ -339,8 +340,12 @@ model_router_profile action=ls
 model_router_profile action=show
 ```
 
-**No restart needed.** The plugin re-reads the active config on every delegation, so the new
-distribution applies to the next `task`.
+Dynamic routing takes effect immediately: the plugin re-reads the active config on every
+delegation, so the new `categories`/`rules` apply to the next `task`.
+
+> ⚠️ **Static `roles`/`agents` assignment and the root default need an OpenCode restart or
+> reload.** They are read once at startup (`ctx.agent.transform` / `ctx.model.transform`), so
+> after switching profiles run `opencode service restart` (or reload OpenCode) to apply them.
 
 ---
 

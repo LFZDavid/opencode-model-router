@@ -2520,4 +2520,185 @@ test('sidebar-data: activeProfile does not launch an invalid MODEL_ROUTER_PROFIL
   }
 })
 
+// ── static per-agent assignment (roles/agents) ─────────────────────────────
+
+function runStaticAssignment(profile, { existingAgents = [], withAgentTransform = true, withModelTransform = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(TMP_BASE, 'static-router-'))
+  const configFile = path.join(dir, 'config.json')
+  fs.writeFileSync(configFile, JSON.stringify(profile))
+  const agents = new Map(existingAgents.map((id) => [id, { name: id }]))
+  const updates = []
+  const defaults = []
+  let agentTransformCalls = 0
+  let modelTransformCalls = 0
+  let modelListCalls = 0
+  const ctx = {
+    options: { configPath: configFile },
+    model: {
+      list: () => { modelListCalls++; return [] },
+      ...(withModelTransform ? {
+        transform: (cb) => {
+          modelTransformCalls++
+          cb({ default: { set: (providerID, modelID) => defaults.push({ providerID, modelID }) } })
+          return []
+        },
+      } : {}),
+    },
+    agent: {
+      ...(withAgentTransform ? {
+        transform: (cb) => {
+          agentTransformCalls++
+          cb({
+            get: (id) => agents.get(id),
+            update: (id, fn) => {
+              const agent = agents.get(id)
+              if (!agent) throw new Error(`update on unknown agent ${id}`)
+              fn(agent)
+              updates.push({ id, model: { ...(agent.model ?? {}) } })
+            },
+          })
+          return []
+        },
+      } : {}),
+    },
+    tool: { hook: () => [] },
+  }
+  const savedProfile = process.env.MODEL_ROUTER_PROFILE
+  delete process.env.MODEL_ROUTER_PROFILE
+  try {
+    ModelRouterPlugin(ctx).next()
+  } finally {
+    if (savedProfile === undefined) delete process.env.MODEL_ROUTER_PROFILE
+    else process.env.MODEL_ROUTER_PROFILE = savedProfile
+  }
+  return {
+    updates,
+    defaults,
+    agents,
+    agentTransformCalls,
+    modelTransformCalls,
+    modelListCalls,
+    debugLog: () => {
+      const file = path.join(dir, 'debug.log')
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+    },
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  }
+}
+
+test('static assignment: enabled:false still applies agents and root default without network', () => {
+  const savedFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = (...args) => { fetchCalls++; throw new Error(`network forbidden: ${args[0]}`) }
+  const run = runStaticAssignment({
+    enabled: false,
+    classification: { provider: 'laya', baseUrl: 'http://127.0.0.1:9/never' },
+    roles: { default_high: 'opencode-go/root-model#high', small_low: 'p/haiku', code_high: 'p/sonnet#low' },
+    agents: { build: 'code_high', plan: 'small_low' },
+  }, { existingAgents: ['build', 'plan'] })
+  try {
+    assert.deepEqual(run.updates, [
+      { id: 'build', model: { providerID: 'p', id: 'sonnet', variant: 'low' } },
+      { id: 'plan', model: { providerID: 'p', id: 'haiku' } },
+    ])
+    assert.deepEqual(run.defaults, [{ providerID: 'opencode-go', modelID: 'root-model' }])
+    assert.equal(fetchCalls, 0, 'no network call')
+    assert.equal(run.modelListCalls, 0, 'no registry call')
+  } finally {
+    globalThis.fetch = savedFetch
+    run.cleanup()
+  }
+})
+
+test('static assignment: root default strips #variant', () => {
+  const run = runStaticAssignment({
+    roles: { default_high: 'opencode-go/deepseek-v4.1-flash#high' },
+    agents: {},
+  })
+  try {
+    assert.deepEqual(run.defaults, [{ providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash' }])
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: agent variants preserved including #default', () => {
+  const run = runStaticAssignment({
+    roles: { r_low: 'p/sonnet#low', r_default: 'p/sonnet#default', r_high: 'p/opus#high' },
+    agents: { a: 'r_low', b: 'r_default', c: 'r_high' },
+  }, { existingAgents: ['a', 'b', 'c'] })
+  try {
+    assert.deepEqual(run.updates, [
+      { id: 'a', model: { providerID: 'p', id: 'sonnet', variant: 'low' } },
+      { id: 'b', model: { providerID: 'p', id: 'sonnet', variant: 'default' } },
+      { id: 'c', model: { providerID: 'p', id: 'opus', variant: 'high' } },
+    ])
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: ref without # has no variant key', () => {
+  const run = runStaticAssignment({
+    roles: { small_low: 'p/haiku' },
+    agents: { a: 'small_low' },
+  }, { existingAgents: ['a'] })
+  try {
+    assert.deepEqual(run.updates, [{ id: 'a', model: { providerID: 'p', id: 'haiku' } }])
+    assert.equal(Object.hasOwn(run.updates[0].model, 'variant'), false)
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: invalid refs and roles fail open with debug log', () => {
+  const run = runStaticAssignment({
+    debug: { enabled: true, path: 'debug.log' },
+    roles: { default_high: 'malformed-default', small_low: 'bad-ref', ok: 'p/haiku' },
+    agents: { a: 'small_low', b: 'missing_role', c: '', d: 42, e: 'ok' },
+  }, { existingAgents: ['a', 'b', 'c', 'd', 'e'] })
+  try {
+    assert.deepEqual(run.updates, [{ id: 'e', model: { providerID: 'p', id: 'haiku' } }])
+    assert.deepEqual(run.defaults, [])
+    const log = run.debugLog()
+    assert.match(log, /static skip agent=a role=small_low: malformed ref/)
+    assert.match(log, /static skip agent=b role=missing_role: role ref missing/)
+    assert.match(log, /static skip agent=c role=: role name missing/)
+    assert.match(log, /static skip agent=d role=42: role name missing/)
+    assert.match(log, /static agent=e model=p\/haiku/)
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: agents absent from agents map stay untouched', () => {
+  const run = runStaticAssignment({
+    roles: { small_low: 'p/haiku', code_high: 'p/sonnet#low' },
+    agents: { build: 'code_high', ghost: 'small_low' },
+  }, { existingAgents: ['build', 'plan', 'review'] })
+  try {
+    assert.deepEqual(run.updates, [{ id: 'build', model: { providerID: 'p', id: 'sonnet', variant: 'low' } }])
+    assert.deepEqual(run.agents.get('plan'), { name: 'plan' })
+    assert.deepEqual(run.agents.get('review'), { name: 'review' })
+    assert.equal(run.agents.has('ghost'), false)
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: no-op when roles absent', () => {
+  const run = runStaticAssignment({
+    enabled: true,
+    agents: { build: 'code_high' },
+  }, { existingAgents: ['build'] })
+  try {
+    assert.deepEqual(run.updates, [])
+    assert.deepEqual(run.defaults, [])
+    assert.equal(run.modelTransformCalls, 0)
+    assert.equal(run.agentTransformCalls, 0)
+  } finally {
+    run.cleanup()
+  }
+})
+
 console.log(process.exitCode ? `\nFAIL (${passed} passed)` : `\nPASS (${passed} tests)`)
