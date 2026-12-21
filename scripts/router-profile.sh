@@ -181,13 +181,16 @@ check_refs() {
     [[ -n "$role" ]] && roles["$role"]=1
   done < <(jq -r '(.roles // {}) | keys[]' <<<"$merged")
 
-  while IFS=$'\t' read -r agent role; do
+  while IFS=$'\t' read -r agent vtype role; do
     [[ -n "$agent" ]] || continue
-    if [[ -z "${roles[$role]+x}" ]]; then
+    if [[ "$vtype" != "string" || -z "$role" ]]; then
+      printf 'INVALID role    %s -> %s (non-string role name)\n' "$agent" "$role"
+      bad=$((bad + 1))
+    elif [[ -z "${roles[$role]+x}" ]]; then
       printf 'MISSING role    %s -> %s\n' "$agent" "$role"
       bad=$((bad + 1))
     fi
-  done < <(jq -r '.agents // {} | to_entries[] | select(.value | type == "string") | "\(.key)\t\(.value)"' <<<"$merged")
+  done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value | type), (.value | tostring)] | @tsv' <<<"$merged")
 
   if ((bad > 0)); then
     printf '%d invalid ref(s)\n' "$bad" >&2

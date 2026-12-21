@@ -208,7 +208,7 @@ distribution and points back at the base.
 ```
 
 - `extends` — relative to the **profile's real path** (symlinks followed); chains allowed up to depth 3. Arrays are replaced, objects merged recursively.
-- `enabled` — `false` disables routing entirely without uninstalling.
+- `enabled` — `false` disables **dynamic routing only** (no Laya/fallback/rules hook) without uninstalling; static `roles`/`agents` assignment and the root default are still applied at startup.
 - `defaultCategory` — the last-resort category when nothing else matches; its `balanced` list is used.
 - `categories.<cat>.<level>` — `economy` / `balanced` / `premium`, each an ordered list of refs.
 - `rules.strong` / `rules.weak` — prompt keywords → category, case-insensitive substring; object key order is priority. Use `{}` to disable.
@@ -277,8 +277,9 @@ Override locations with `MODEL_ROUTER_PROFILES` and `MODEL_ROUTER_CONFIG` if you
 
 ## 7. Step 4 — verify
 
-Keep `debug.dryRun: true` (step 4 default) for the first pass: decisions are logged but the
-model is **not** changed.
+Keep `debug.dryRun: true` (step 4 default) for the first pass: dynamic routing decisions are logged but the
+candidate model is **not** applied. `dryRun` does not affect static `roles`/`agents` assignment or the root
+default — those are still applied at startup.
 
 ```bash
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"

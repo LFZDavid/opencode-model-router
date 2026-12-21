@@ -50,7 +50,7 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 ### `roles`
 - Type: object `{ [roleName]: string }`. Default: none (`roles` absent → static assignment is a no-op).
 - Effect: model refs per role, applied at OpenCode startup. Recognised role names (8): `small_low`, `small_medium`, `small_high`, `default_medium`, `default_high`, `code_high`, `vision_medium`, `large`.
-- Ref format: `provider/model` or `provider/model#variant`. `{env:VAR}` is expanded; a variant omitted means the model's default. Refs are used as written (static assignment does not check the live registry).
+- Ref format: `provider/model` or `provider/model#variant`. `{env:VAR}` is expanded; a variant omitted means the model's default. Refs are used as written: static assignment does not check the live registry or provider declarations, so a ref pointing at an undeclared provider is written as-is and fails at OpenCode's own model resolution (not fail-open for an absent provider). `scripts/router-profile.sh --check` flags such refs.
 - Root default: the active profile's `roles.default_high` is applied as OpenCode's root default model via `ctx.model.transform` (`editor.default.set(providerID, modelID)`), **without its variant** — OpenCode has no variant slot on the root default. Put variants on agents through `agents`.
 - Example:
   ```json
@@ -220,7 +220,7 @@ Each line: `timestamp`, `promptHash` (sha256, no raw prompt), `category`, `level
 |-----|------|---------|--------|
 | `enabled` | boolean | `false` | writes `debug.log` lines. Env `MODEL_ROUTER_DEBUG=1` or `true` forces on |
 | `verbose` | boolean | `false` | adds first 200 chars of the prompt to each decision line |
-| `dryRun` | boolean | `false` | logs decisions but does not set `input.model`. Env `MODEL_ROUTER_DRY_RUN=1|true` forces on |
+| `dryRun` | boolean | `false` | logs dynamic routing decisions but does not set `input.model`; applies to dynamic routing only — static `roles`/`agents` assignment and the root default are still applied. Env `MODEL_ROUTER_DRY_RUN=1|true` forces on |
 | `path` | string | none | debug log file (no log without it) |
 
 Startup line shows `config=<abs path>`, `enabled`, categories, `token=<options|file:<path>|env:NAME|none>` and `unknown=[...]` (refs absent from the registry, max 10 listed).

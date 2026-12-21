@@ -1510,7 +1510,7 @@ export const ModelRouterPlugin = (ctx) => {
     if (typeof ctx.tool?.transform === 'function') {
       yield* ctx.tool.transform((editor) => editor.add({
         name: 'model_router_profile',
-        description: 'List, switch or show opencode-model-router configuration profiles without restarting OpenCode.',
+        description: 'List, switch or show opencode-model-router configuration profiles. Dynamic routing picks up a switch immediately; static assignment (roles/agents/root default) needs an OpenCode restart/reload.',
         input: {
           type: 'object',
           properties: {

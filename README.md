@@ -366,7 +366,7 @@ opencode api GET /api/model | jq
 
 ## Debug
 
-Set `debug.enabled: true` for decision logs, `debug.verbose: true` for a short prompt excerpt, or `debug.dryRun: true` to log without applying a model change. `debug.path` controls the log path; relative paths resolve beside the selected config file. Startup output shows `unknown=[...]` for configured model refs absent from the live registry. `MODEL_ROUTER_DEBUG=1` and `MODEL_ROUTER_DRY_RUN=1` force the corresponding modes.
+Set `debug.enabled: true` for decision logs, `debug.verbose: true` for a short prompt excerpt, or `debug.dryRun: true` to log dynamic routing decisions without applying `input.model`. `debug.dryRun` applies to dynamic routing only: static `roles`/`agents` assignment and the root default are still applied at startup. `debug.path` controls the log path; relative paths resolve beside the selected config file. Startup output shows `unknown=[...]` for configured model refs absent from the live registry. `MODEL_ROUTER_DEBUG=1` and `MODEL_ROUTER_DRY_RUN=1` force the corresponding modes.
 
 ## Troubleshooting
 
