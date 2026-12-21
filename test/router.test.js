@@ -2522,11 +2522,12 @@ test('sidebar-data: activeProfile does not launch an invalid MODEL_ROUTER_PROFIL
 
 // ── static per-agent assignment (roles/agents) ─────────────────────────────
 
-function runStaticAssignment(profile, { existingAgents = [], withAgentTransform = true, withModelTransform = true } = {}) {
+function runStaticAssignment(profile, { existingAgents = [], withAgentTransform = true, withModelTransform = true, listVisibleAgents = existingAgents } = {}) {
   const dir = fs.mkdtempSync(path.join(TMP_BASE, 'static-router-'))
   const configFile = path.join(dir, 'config.json')
   fs.writeFileSync(configFile, JSON.stringify(profile))
   const agents = new Map(existingAgents.map((id) => [id, { name: id }]))
+  const visibleAgents = new Set(listVisibleAgents)
   const updates = []
   const defaults = []
   let agentTransformCalls = 0
@@ -2549,10 +2550,12 @@ function runStaticAssignment(profile, { existingAgents = [], withAgentTransform 
         transform: (cb) => {
           agentTransformCalls++
           cb({
-            get: (id) => agents.get(id),
+            get: (id) => (visibleAgents.has(id) ? agents.get(id) : undefined),
+            list: () => [...visibleAgents],
             update: (id, fn) => {
-              const agent = agents.get(id)
-              if (!agent) throw new Error(`update on unknown agent ${id}`)
+              // Real host accepts update() for custom agents not yet registered
+              const agent = agents.get(id) ?? { name: id }
+              if (!agents.has(id)) agents.set(id, agent)
               fn(agent)
               updates.push({ id, model: { ...(agent.model ?? {}) } })
             },
@@ -2674,13 +2677,31 @@ test('static assignment: invalid refs and roles fail open with debug log', () =>
 test('static assignment: agents absent from agents map stay untouched', () => {
   const run = runStaticAssignment({
     roles: { small_low: 'p/haiku', code_high: 'p/sonnet#low' },
-    agents: { build: 'code_high', ghost: 'small_low' },
+    agents: { build: 'code_high' },
   }, { existingAgents: ['build', 'plan', 'review'] })
   try {
     assert.deepEqual(run.updates, [{ id: 'build', model: { providerID: 'p', id: 'sonnet', variant: 'low' } }])
     assert.deepEqual(run.agents.get('plan'), { name: 'plan' })
     assert.deepEqual(run.agents.get('review'), { name: 'review' })
-    assert.equal(run.agents.has('ghost'), false)
+  } finally {
+    run.cleanup()
+  }
+})
+
+test('static assignment: mapped custom agent absent from editor.get/list still gets update', () => {
+  const run = runStaticAssignment({
+    debug: { enabled: true, path: 'debug.log' },
+    roles: { small_low: 'p/haiku' },
+    agents: { build: 'small_low', custom: 'small_low' },
+  }, { existingAgents: ['build'], listVisibleAgents: ['build'] })
+  try {
+    assert.deepEqual(run.updates, [
+      { id: 'build', model: { providerID: 'p', id: 'haiku' } },
+      { id: 'custom', model: { providerID: 'p', id: 'haiku' } },
+    ])
+    assert.deepEqual(run.agents.get('custom').model, { providerID: 'p', id: 'haiku' })
+    assert.match(run.debugLog(), /static agent=custom model=p\/haiku/)
+    assert.doesNotMatch(run.debugLog(), /unknown agent/)
   } finally {
     run.cleanup()
   }

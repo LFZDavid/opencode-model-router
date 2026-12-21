@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning: [SemVer](https://semver.org/).
 
+## [0.6.1]
+
+### Fixed
+- Static per-agent assignment no longer skips mapped custom agents when `ctx.agent.transform` runs before OpenCode loads Markdown agents (`editor.get`/`editor.list` only see built-ins at that point). Each mapped agent is passed to `editor.update` directly; per-agent errors remain fail-open.
+
 ## [0.6.0]
 
 ### Added

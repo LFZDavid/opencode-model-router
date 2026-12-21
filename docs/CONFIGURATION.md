@@ -64,7 +64,7 @@ Only the listed keys are replaced; the rest of the file stays in effect.
 ### `agents`
 - Type: object `{ [agentId]: roleName }`. Default: none (every agent keeps OpenCode's default/inherited model).
 - Effect: at startup, each agent id mapped to a role gets that role's model (`provider/model#variant`) via `ctx.agent.transform`, overriding `opencode.json`'s agent `model`/`variant`. The reference config maps 29 agents.
-- Fail-open per agent: an agent absent from `agents` keeps OpenCode's default/inherited model; an unknown role, missing or malformed ref is skipped (debug line `static skip agent=<id> role=<role>: <reason>`); an unknown agent id at runtime is skipped (`static skip agent=<id>: unknown agent`). Invalid refs and missing `ctx.agent.transform`/`ctx.model.transform` APIs never crash the plugin.
+- Fail-open per agent: an agent absent from `agents` keeps OpenCode's default/inherited model; an unknown role, missing or malformed ref is skipped (debug line `static skip agent=<id> role=<role>: <reason>`). Mapped agents are updated even when not yet visible in `editor.get`/`editor.list` at transform time (the transform runs before custom Markdown agents are loaded; `editor.update` still applies to them). Invalid refs and missing `ctx.agent.transform`/`ctx.model.transform` APIs never crash the plugin.
 - Example:
   ```json
   "agents": {

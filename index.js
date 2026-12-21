@@ -1475,10 +1475,8 @@ function* applyStaticAssignmentGen(ctx, optionConfigPath) {
       yield* ctx.agent.transform((editor) => {
         for (const { id, model } of plan.agents) {
           try {
-            if (typeof editor.get === 'function' && !editor.get(id)) {
-              log?.(`static skip agent=${id}: unknown agent`)
-              continue
-            }
+            // ctx.agent.transform runs before OpenCode loads Markdown custom agents:
+            // editor.list()/get() only sees built-ins, but update() still applies.
             editor.update(id, (agent) => { agent.model = { ...model } })
             log?.(`static agent=${id} model=${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ''}`)
           } catch (err) {
