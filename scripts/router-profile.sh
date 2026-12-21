@@ -181,6 +181,14 @@ check_refs() {
     [[ -n "$role" ]] && roles["$role"]=1
   done < <(jq -r '(.roles // {}) | keys[]' <<<"$merged")
 
+  while IFS=$'\t' read -r rname rtype rval; do
+    [[ -n "$rname" ]] || continue
+    if [[ "$rtype" != "string" || -z "$rval" ]]; then
+      printf 'INVALID role    %s -> %s (role must be a non-empty string)\n' "$rname" "${rval:-<empty>}"
+      bad=$((bad + 1))
+    fi
+  done < <(jq -r '.roles // {} | to_entries[] | [.key, (.value | type), (.value | tostring)] | @tsv' <<<"$merged")
+
   while IFS=$'\t' read -r agent vtype role; do
     [[ -n "$agent" ]] || continue
     if [[ "$vtype" != "string" || -z "$role" ]]; then
