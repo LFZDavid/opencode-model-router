@@ -128,9 +128,10 @@ show_active() {
 
 catalogue() {
   command -v opencode >/dev/null 2>&1 || return 2
-  local raw
+  local raw n
   raw="$(opencode api GET /api/model 2>/dev/null)" || return 2
-  jq -e . >/dev/null 2>&1 <<<"$raw" || return 2
+  n="$(jq -r 'if type=="array" then length elif (.data|type)=="array" then (.data|length) else 0 end' <<<"$raw" 2>/dev/null)" || return 2
+  [[ "$n" =~ ^[0-9]+$ ]] && ((n > 0)) || return 2
   printf '%s' "$raw"
 }
 
