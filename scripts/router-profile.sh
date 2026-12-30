@@ -146,7 +146,7 @@ check_refs() {
   declare -A models=()
   while IFS=$'\t' read -r entry variants; do
     [[ -n "$entry" ]] && models["$entry"]="$variants"
-  done < <(jq -r '(.data // .)[] | "\(.providerID)/\(.modelID // .id)\t\([(.variants // [])[] | if type == "string" then . else .id end] | join(","))"' <<<"$raw")
+  done < <(jq -r '(if type=="array" then . elif (.data|type)=="array" then .data else [] end)[] | "\(.providerID)/\(.modelID // .id)\t\([(.variants // [])[] | if type == "string" then . else .id end] | join(","))"' <<<"$raw")
 
   while IFS= read -r ref; do
     [[ -n "$ref" ]] || continue
